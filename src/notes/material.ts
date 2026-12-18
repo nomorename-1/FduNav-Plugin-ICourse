@@ -5,10 +5,14 @@ export interface MaterialSegment {
     text: string
 }
 
+export type MaterialSource = 'ppt' | 'transcript' | 'mixed'
+
 export interface Material {
-    source: 'ppt' | 'transcript'
+    source: MaterialSource
     segments: MaterialSegment[]
     fingerprint: string
+    slideCount: number
+    speechCount: number
 }
 
 export function clock(totalSeconds: number): string {
@@ -19,6 +23,13 @@ export function clock(totalSeconds: number): string {
     const mm = String(m).padStart(2, '0')
     const ss = String(s).padStart(2, '0')
     return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+function clockToSeconds(value: string | undefined): number {
+    if (!value) return 0
+    const parts = value.split(':').map(Number)
+    if (parts.some(part => !Number.isFinite(part))) return 0
+    return parts.reduce((sum, part) => sum * 60 + part, 0)
 }
 
 export function fingerprint(segments: MaterialSegment[]): string {
@@ -38,11 +49,11 @@ export function pptMaterial(slides: PptSlide[]): Material | null {
         if (!body) continue
         segments.push({
             ...(slide.at ? {at: slide.at} : {}),
-            text: `第 ${slide.order} 页：${body}`
+            text: `【课件第 ${slide.order} 页】${body}`
         })
     }
     if (!segments.length) return null
-    return {source: 'ppt', segments, fingerprint: fingerprint(segments)}
+    return {source: 'ppt', segments, fingerprint: fingerprint(segments), slideCount: segments.length, speechCount: 0}
 }
 
 export function transcriptMaterial(segments: TranscriptSegment[]): Material | null {
@@ -53,9 +64,34 @@ export function transcriptMaterial(segments: TranscriptSegment[]): Material | nu
         items.push({at: clock(segment.start), text: body})
     }
     if (!items.length) return null
-    return {source: 'transcript', segments: items, fingerprint: fingerprint(items)}
+    return {source: 'transcript', segments: items, fingerprint: fingerprint(items), slideCount: 0, speechCount: items.length}
 }
 
-export function chooseMaterial(slides: PptSlide[], transcript: TranscriptSegment[]): Material | null {
-    return pptMaterial(slides) ?? transcriptMaterial(transcript)
+export function combineMaterial(slides: PptSlide[], ocrText: Record<string, string>, transcript: TranscriptSegment[]): Material | null {
+    const events: {seconds: number; at?: string; text: string; slide: boolean}[] = []
+    for (const slide of slides) {
+        const body = (ocrText[slide.imageUrl] ?? slide.text ?? '').trim()
+        if (!body) continue
+        events.push({
+            seconds: slide.seconds ?? clockToSeconds(slide.at),
+            ...(slide.at ? {at: slide.at} : {}),
+            slide: true,
+            text: `【课件第 ${slide.order} 页】${body}`
+        })
+    }
+    for (const segment of transcript) {
+        const body = segment.text.trim()
+        if (!body) continue
+        events.push({seconds: segment.start, at: clock(segment.start), slide: false, text: body})
+    }
+    if (!events.length) return null
+    events.sort((left, right) => left.seconds - right.seconds)
+    const slideCount = events.filter(event => event.slide).length
+    const speechCount = events.length - slideCount
+    const segments: MaterialSegment[] = events.map(event => ({
+        ...(event.at ? {at: event.at} : {}),
+        text: event.text
+    }))
+    const source: MaterialSource = slideCount > 0 ? (speechCount > 0 ? 'mixed' : 'ppt') : 'transcript'
+    return {source, segments, fingerprint: fingerprint(segments), slideCount, speechCount}
 }

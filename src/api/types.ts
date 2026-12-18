@@ -23,6 +23,7 @@ export interface TranscriptSegment {
 export interface PptSlide {
     order: number
     at?: string
+    seconds?: number
     imageUrl: string
     text?: string
 }

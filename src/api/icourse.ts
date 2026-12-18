@@ -28,6 +28,9 @@ export function explainError(error: unknown): string {
     if (/超时|取消|abort/i.test(message)) {
         return '请求超时或被取消，请稍后重试'
     }
+    if (message === '插件操作失败，请重试。') {
+        return '宿主请求失败（常见于网络超时或波动），请稍后重试'
+    }
     return message || 'iCourse 请求失败'
 }
 
@@ -61,7 +64,7 @@ export function createIcourseApi(client: PluginClient): IcourseApi {
         for (const [key, value] of Object.entries(params)) {
             if (value !== undefined) url.searchParams.set(key, String(value))
         }
-        const response = await client.net.fetch({url: url.href, method: 'GET', auth: 'fudan-uis', responseType: 'text'})
+        const response = await client.net.fetch({url: url.href, method: 'GET', auth: 'fudan-uis', responseType: 'text', timeoutMs: 20000})
         return {url: url.href, status: response.status, ok: response.ok, text: typeof response.body === 'string' ? response.body : ''}
     }
 
@@ -112,13 +115,21 @@ export function createIcourseApi(client: PluginClient): IcourseApi {
         },
         async slideImageData(imageUrl) {
             if (!imageUrl.startsWith(ICOURSE_ORIGIN + '/')) throw new Error('课件图片地址不在 iCourse 域内，已拒绝加载')
-            const response = await client.net.fetch({
-                url: imageUrl, method: 'GET', auth: 'fudan-uis', responseType: 'dataUrl'
-            })
-            if (!response.ok || typeof response.body !== 'string' || !response.body.startsWith('data:image/')) {
-                throw new Error('课件图片获取失败')
+            let lastError: unknown = null
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    const response = await client.net.fetch({
+                        url: imageUrl, method: 'GET', auth: 'fudan-uis', responseType: 'dataUrl', timeoutMs: 60000
+                    })
+                    if (!response.ok || typeof response.body !== 'string' || !response.body.startsWith('data:image/')) {
+                        throw new Error(`课件图片获取失败（HTTP ${response.status}）`)
+                    }
+                    return response.body
+                } catch (error) {
+                    lastError = error
+                }
             }
-            return response.body
+            throw lastError instanceof Error ? lastError : new Error('课件图片获取失败')
         }
     }
 }

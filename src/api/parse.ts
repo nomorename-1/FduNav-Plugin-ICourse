@@ -201,7 +201,7 @@ export function parsePptIndex(value: unknown): PptSlide[] {
     if (!codeOk(value.code)) return []
     const slides: PptSlide[] = []
     const seen = new Set<string>()
-    const push = (urlValue: string, orderValue: number, atValue: string, textValue: string) => {
+    const push = (urlValue: string, orderValue: number, atValue: string, textValue: string, secondsValue?: number) => {
         if (!urlValue || !looksLikeUrl(urlValue)) return
         const imageUrl = absoluteUrl(urlValue)
         if (seen.has(imageUrl)) return
@@ -210,6 +210,7 @@ export function parsePptIndex(value: unknown): PptSlide[] {
             order: Number.isFinite(orderValue) && orderValue > 0 ? orderValue : slides.length + 1,
             imageUrl,
             ...(atValue ? {at: atValue} : {}),
+            ...(secondsValue !== undefined && Number.isFinite(secondsValue) ? {seconds: secondsValue} : {}),
             ...(textValue && !looksLikeUrl(textValue) ? {text: textValue} : {})
         })
     }
@@ -230,12 +231,11 @@ export function parsePptIndex(value: unknown): PptSlide[] {
             try {
                 const inner = JSON.parse(node.content)
                 if (isRec(inner) && typeof inner.pptimgurl === 'string') {
-                    const seconds = Number(node.created_sec)
-                    const at = node.created_sec !== undefined && Number.isFinite(seconds)
-                        ? formatClock(seconds)
-                        : firstText(node, ['create_time', ...TIME_KEYS])
+                    const rawSeconds = Number(node.created_sec)
+                    const hasSeconds = node.created_sec !== undefined && Number.isFinite(rawSeconds)
+                    const at = hasSeconds ? formatClock(rawSeconds) : firstText(node, ['create_time', ...TIME_KEYS])
                     push(inner.pptimgurl, Number(firstText(node, ORDER_KEYS) || firstText(inner, ORDER_KEYS)),
-                        at, firstText(inner, TEXT_KEYS))
+                        at, firstText(inner, TEXT_KEYS), hasSeconds ? rawSeconds : undefined)
                     return
                 }
             } catch { /* not a slide wrapper */ }

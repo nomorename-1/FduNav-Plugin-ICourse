@@ -13,6 +13,7 @@ export type NotePhase = 'map' | 'merge' | 'final'
 export interface GenerateCallbacks {
     onProgress?(info: {phase: NotePhase; index: number; count: number}): void
     onPartial?(text: string): void
+    onOutline?(index: number, outline: string): void
     signal?: AbortSignal
 }
 
@@ -80,7 +81,9 @@ export async function generateNotes(
     for (let index = 0; index < chunks.length; index++) {
         callbacks.signal?.throwIfAborted()
         callbacks.onProgress?.({phase: 'map', index: index + 1, count: chunks.length})
-        outlines.push(await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title), callbacks))
+        const outline = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title), callbacks)
+        outlines.push(outline)
+        callbacks.onOutline?.(index + 1, outline)
     }
 
     let parts = outlines

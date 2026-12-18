@@ -4,7 +4,8 @@ import {createIcourseApi, explainError, findTerms, ICOURSE_ORIGIN, livingroomUrl
 import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, TranscriptSegment} from './api/types'
 import {runProbe, type ProbeStep} from './api/probe'
 import {generateNotes, type NotePhase} from './notes/generate'
-import {chooseMaterial, clock} from './notes/material'
+import {clock, combineMaterial} from './notes/material'
+import {ocrSlides} from './notes/ocr'
 import {loadNote, loadSettings, saveNote, saveSettings, type Settings, type StoredNote} from './store'
 
 type DetailTab = 'transcript' | 'ppt' | 'note'
@@ -44,7 +45,11 @@ export default function App({client}: {client: PluginClient}) {
     const [dirty, setDirty] = useState(false)
     const [noteMessage, setNoteMessage] = useState('')
     const [generating, setGenerating] = useState(false)
-    const [progress, setProgress] = useState('')
+    const [progress, setProgress] = useState<{label: string; percent: number} | null>(null)
+    const [outlines, setOutlines] = useState<string[]>([])
+    const [ocrText, setOcrText] = useState<Record<string, string>>({})
+    const [ocrComplete, setOcrComplete] = useState(false)
+    const [elapsed, setElapsed] = useState(0)
     const [generateError, setGenerateError] = useState('')
     const [openError, setOpenError] = useState('')
     const abortRef = useRef<AbortController | null>(null)
@@ -157,6 +162,10 @@ export default function App({client}: {client: PluginClient}) {
         setSlides(null)
         setSlideImages({})
         setSlideImageNote('')
+        setOcrText({})
+        setOcrComplete(false)
+        setOutlines([])
+        setProgress(null)
         setNote(null)
         setDraft('')
         setDirty(false)
@@ -195,7 +204,10 @@ export default function App({client}: {client: PluginClient}) {
         setDirty(false)
         setNoteMessage('')
         setGenerateError('')
-        setProgress('')
+        setProgress(null)
+        setOutlines([])
+        setOcrText({})
+        setOcrComplete(false)
         setOpenError('')
         persist({...settings, lastLectureId: target.id})
         void loadTranscript(target.id)
@@ -277,7 +289,13 @@ export default function App({client}: {client: PluginClient}) {
         setGenerating(true)
         setGenerateError('')
         setNoteMessage('')
-        setProgress('准备素材…')
+        setOutlines([])
+        setProgress({label: '准备素材…', percent: 2})
+        setElapsed(0)
+        const startedAt = Date.now()
+        const mark = () => {
+            if (mounted.current) setElapsed(Math.floor((Date.now() - startedAt) / 1000))
+        }
         const controller = new AbortController()
         abortRef.current = controller
         let phase: NotePhase = 'map'
@@ -300,19 +318,66 @@ export default function App({client}: {client: PluginClient}) {
                     transcriptList = []
                 }
             }
-            const material = chooseMaterial(slideList, transcriptList)
-            if (!material) throw new Error('这一讲没有可用的 PPT 文字或文字稿素材，无法生成笔记')
+
+            let ocrTexts = ocrText
+            const hasSlideText = slideList.some(slide => (slide.text ?? '').trim().length > 0)
+            if (slideList.length > 0 && !hasSlideText && !ocrComplete) {
+                const pending = slideList.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
+                const total = slideList.length
+                const offset = total - pending.length
+                const recognized = await ocrSlides(pending, {
+                    signal: controller.signal,
+                    loadImage: async slide => {
+                        const cached = slideImages[slide.imageUrl]
+                        if (cached) return cached
+                        try {
+                            const data = await api.slideImageData(slide.imageUrl)
+                            if (mounted.current) setSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
+                            return data
+                        } catch (error) {
+                            throw new Error(`读取课件第 ${slide.order} 页图片失败：${explainError(error)}`)
+                        }
+                    },
+                    onProgress: info => {
+                        if (!mounted.current) return
+                        mark()
+                        const done = offset + (info.done ? info.index : Math.max(0, info.index - 1))
+                        const percent = Math.min(45, 5 + done / Math.max(1, total) * 40)
+                        setProgress({label: `识别课件文字（OCR）${Math.min(total, offset + info.index)}/${total}…`, percent})
+                    },
+                    onSlideText: (slide, text) => {
+                        if (!mounted.current) return
+                        setOcrText(prev => ({...prev, [slide.imageUrl]: text}))
+                    }
+                })
+                ocrTexts = {...ocrTexts, ...recognized}
+                if (mounted.current) setOcrComplete(true)
+            }
+
+            const material = combineMaterial(slideList, ocrTexts, transcriptList)
+            if (!material) throw new Error('这一讲没有可用的课件文字或文字稿素材，无法生成笔记')
             const markdown = await generateNotes(lecture.title, material.segments, client.llm, {
                 signal: controller.signal,
                 onProgress: info => {
                     phase = info.phase
                     if (!mounted.current) return
-                    if (info.phase === 'map') setProgress(`第 ${info.index}/${info.count} 段：提炼要点…`)
-                    else if (info.phase === 'merge') setProgress(`合并提纲 ${info.index}/${info.count}…`)
-                    else setProgress('生成最终笔记…')
+                    mark()
+                    if (info.phase === 'map') {
+                        setProgress({label: `第 ${info.index}/${info.count} 段：提炼要点…`, percent: 45 + (info.index - 1) / Math.max(1, info.count) * 30})
+                    } else if (info.phase === 'merge') {
+                        setProgress({label: `合并提纲 ${info.index}/${info.count}…`, percent: 75 + (info.index - 1) / Math.max(1, info.count) * 10})
+                    } else {
+                        setProgress({label: '生成最终笔记…', percent: 86})
+                    }
                 },
                 onPartial: text => {
-                    if (phase === 'final' && mounted.current) setDraft(text)
+                    if (phase === 'final' && mounted.current) {
+                        setDraft(text)
+                        mark()
+                    }
+                },
+                onOutline: (index, outline) => {
+                    if (mounted.current) setOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
                 }
             })
             if (!mounted.current) return
@@ -328,16 +393,16 @@ export default function App({client}: {client: PluginClient}) {
             await saveNote(client, course.id, lecture.id, stored)
             if (mounted.current) {
                 setNote(stored)
-                setNoteMessage(material.source === 'ppt' ? '已用 PPT 文字生成并保存' : '已用文字稿生成并保存')
+                setProgress({label: '完成', percent: 100})
+                const label = material.source === 'mixed' ? '课件文字 + 文字稿' : material.source === 'ppt' ? '课件文字' : '文字稿'
+                setNoteMessage(`已用${label}生成并保存`)
             }
         } catch (error) {
             if (!mounted.current) return
+            if (controller.signal.aborted) setProgress(null)
             setGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
         } finally {
-            if (mounted.current) {
-                setGenerating(false)
-                setProgress('')
-            }
+            if (mounted.current) setGenerating(false)
             abortRef.current = null
         }
     }
@@ -506,7 +571,7 @@ export default function App({client}: {client: PluginClient}) {
                                         {slides && slides.length > 0 && (
                                             <>
                                                 <div className="toolbar">
-                                                    <small>共 {slides.length} 页{slides.some(s => s.text) ? '（索引含文字）' : '（索引不含文字，笔记将用文字稿）'}</small>
+                                                    <small>共 {slides.length} 页{slides.some(s => s.text || ocrText[s.imageUrl]) ? '（已有课件文字）' : '（索引不含文字；生成笔记时会先 OCR 课件截图）'}</small>
                                                     <button onClick={() => void loadSlideImages()}>加载图片（前 {MAX_SLIDE_IMAGES} 张）</button>
                                                 </div>
                                                 {slideImageNote && <p className="hint">{slideImageNote}</p>}
@@ -516,7 +581,7 @@ export default function App({client}: {client: PluginClient}) {
                                                             {slideImages[slide.imageUrl]
                                                                 ? <img src={slideImages[slide.imageUrl]} alt={`第 ${slide.order} 页`} />
                                                                 : <div className="slide-placeholder">第 {slide.order} 页{slide.at ? ` · ${slide.at}` : ''}</div>}
-                                                            {slide.text && <figcaption>{slide.text}</figcaption>}
+                                                            {(slide.text || ocrText[slide.imageUrl]) && <figcaption>{slide.text || ocrText[slide.imageUrl]}</figcaption>}
                                                         </figure>
                                                     ))}
                                                 </div>
@@ -533,12 +598,23 @@ export default function App({client}: {client: PluginClient}) {
                                             <button disabled={!draft.trim() || generating} onClick={() => void saveCurrentNote()}>保存</button>
                                             <button disabled={!draft.trim()} onClick={() => void copyNote()}>复制 Markdown</button>
                                         </div>
-                                        {progress && <p className="hint">{progress}</p>}
+                                        {progress && (
+                                            <div className="progress">
+                                                <div className="progress-bar"><div className="progress-fill" style={{width: `${Math.round(progress.percent)}%`}} /></div>
+                                                <p className="hint">{progress.label}（{Math.round(progress.percent)}%）{generating ? ` · 已用 ${elapsed}s` : ''}</p>
+                                            </div>
+                                        )}
+                                        {outlines.length > 0 && (
+                                            <details className="outlines">
+                                                <summary>过程稿（{outlines.length} 段提纲，可展开查看）</summary>
+                                                {outlines.map((outline, index) => <pre key={index}>{outline}</pre>)}
+                                            </details>
+                                        )}
                                         {generateError && <p className="error" role="alert">{generateError}</p>}
                                         {noteMessage && <p className="hint">{noteMessage}</p>}
                                         {note && <p className="hint">上次保存：{note.updatedAt}</p>}
                                         <textarea className="note-editor" value={draft} spellCheck={false}
-                                            placeholder="点击「生成课堂笔记」：优先使用课件 PPT 的文字，没有时回退到平台文字稿；生成后可在此编辑。"
+                                            placeholder="点击「生成课堂笔记」：会先识别课件截图文字（OCR）并结合文字稿生成；生成后可在此编辑。"
                                             onChange={event => {
                                                 setDraft(event.target.value)
                                                 setDirty(true)

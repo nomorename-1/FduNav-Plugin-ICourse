@@ -1,14 +1,15 @@
 # FduNav 插件：iCourse 课堂笔记
 
-在 FduNav 里浏览本人复旦 iCourse 课程与讲次、查看文字稿与课件截图，并调用宿主模型把课堂内容整理成 Markdown 课堂笔记的本地插件。
+在 FduNav 里浏览本人复旦 iCourse 课程与讲次、查看文字稿与课件截图，并把 **课件 OCR 文字 + 课堂文字稿** 一起交给宿主模型整理成 Markdown 课堂笔记的本地插件。
 
 ## 功能
 
 - **我的课程**：读取当前账号在 iCourse 上的课程（account-profile 接口）；另有「全站搜索」可检索某学期的全部课程。
 - **讲次列表**：按课程读取讲次（年月日树），标注是否有回放。
 - **文字稿**：读取 iCourse 平台自动转写（语音识别）的分段文字，带时间戳。
-- **课件 PPT**：读取平台「视频 → PPT」课件索引与截图（原图），按需加载（最多前 60 张）。
-- **课堂笔记**：优先用课件索引中的文字；若索引没有文字（当前实测：iCourse 只有截图、没有文字），回退到文字稿。由宿主 LLM（需授予 `llmGenerate`）分块提炼再归并成 Markdown；可编辑、保存（插件 storage）、复制。
+- **课件 PPT**：读取平台「视频 → PPT」课件索引与截图（原图），按需加载；生成笔记时对课件截图做中文 OCR（tesseract.js wasm，随插件打包，离线可用），识别结果按页显示并参与笔记。
+- **课堂笔记**：素材 = 课件 OCR 文字（【课件第 N 页】）+ 语音文字稿（[mm:ss]），按时间合并；由宿主 LLM（需授予 `llmGenerate`）分块提炼再归并成「学生笔记本」式 Markdown：本节速览 / 关键概念与定义 / 定理与公式（含推导）/ 例题与解题步骤 / 易错点与考点 / 自测题 / 时间轴要点；每条保留来源标注，公式用 LaTeX。可编辑、保存（插件 storage）、复制。
+- **进度与分步输出**：进度条（阶段 + 百分比 + 已用时间）；OCR 逐页进度；每段提纲完成后在「过程稿」面板可展开查看；终稿流式写入编辑区；可随时停止。
 - **打开 iCourse 原页**：在内置浏览器窗口中打开该讲次的 iCourse 回放页。
 
 ## 权限
@@ -34,19 +35,21 @@ npm run test
 npm run build
 ```
 
-构建产物在 `dist/`（`index.html`、`assets/`、`plugin.json`）。在 FduNav 「设置 → 插件 → 安装插件 → 从文件夹安装」选择 `dist/`。
+构建产物在 `dist/`（`index.html`、`assets/`、`ocr/`、`plugin.json`）。在 FduNav 「设置 → 插件 → 安装插件 → 从文件夹安装」选择 `dist/`（目录约 13 MB，含 OCR 内核与中文语言包）。
 
 ## 目录
 
 - `src/api/`：iCourse HTTP 封装（`icourse.ts`）、响应解析（`parse.ts`）、诊断探针（`probe.ts`）
-- `src/notes/`：素材适配（`material.ts`）、分块（`chunk.ts`）、提示词（`prompts.ts`）、生成管线（`generate.ts`）
+- `src/notes/`：素材合并（`material.ts`）、分块（`chunk.ts`）、提示词（`prompts.ts`）、生成管线（`generate.ts`）、OCR（`ocr.ts` / `ocr-text.ts`）
 - `src/store.ts`：storage 键与读写
-- `tests/`：vitest 单测（解析器、分块、提示词、生成管线、宿主 manifest 校验）
+- `tests/`：vitest 单测（解析器、素材合并、分块、提示词、生成管线、宿主 manifest 校验）
 
 ## 已知限制
 
 - 仅支持校园网（未实现 WebVPN）。
 - 只读：不提交、不修改 iCourse 数据。
-- 课件 PPT 索引只有图片、没有文字，因此笔记素材目前实际来自文字稿；未做 OCR/ASR。
+- 课件 OCR 使用 tesseract chi_sim（best_int），对含图表的幻灯片识别噪声较大；iCourse 的 AI「PPT 描述」接口实测返回空数组，暂无可直接使用的幻灯片文字。
+- iCourse 课件图片偶尔响应很慢（实测可达约 30 秒），图片请求超时设为 60 秒并自动重试一次。
+- OCR 结果只保存在内存（切换讲次/重开插件需重新识别，约 3–6 分钟/99 页）。
 - v1 不做课表联动。
 - iCourse 接口为平台内部接口，字段变化需要同步调整 `src/api/parse.ts`。

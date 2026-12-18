@@ -10,7 +10,7 @@ export interface StoredNote {
     markdown: string
     updatedAt: string
     fingerprint?: string
-    source?: 'ppt' | 'transcript'
+    source?: 'ppt' | 'transcript' | 'mixed'
     title?: string
 }
 

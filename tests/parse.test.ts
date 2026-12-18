@@ -137,7 +137,7 @@ describe('parsePptIndex', () => {
             ],
             msg: '', total: 1
         })
-        expect(slides).toEqual([{order: 1, at: '01:44', imageUrl: 'https://icourse.fudan.edu.cn/play/1/ai3/ppt/a/1795152449000.jpg'}])
+        expect(slides).toEqual([{order: 1, at: '01:44', seconds: 104, imageUrl: 'https://icourse.fudan.edu.cn/play/1/ai3/ppt/a/1795152449000.jpg'}])
     })
 
     it('returns an empty list when the platform reports no slides', () => {

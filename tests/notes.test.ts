@@ -2,37 +2,63 @@ import {describe, expect, it} from 'vitest'
 import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from '../src/notes/chunk'
 import {generateNotes} from '../src/notes/generate'
-import {chooseMaterial, clock, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
+import {clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
+import {cleanOcrText} from '../src/notes/ocr-text'
 import {mapMessages, mergeMessages, reduceMessages} from '../src/notes/prompts'
 import {noteKey} from '../src/store'
 
 describe('material', () => {
     const slides = [
-        {order: 1, imageUrl: 'https://icourse.fudan.edu.cn/ppt/a/1.jpg', text: '极限的定义'},
-        {order: 2, imageUrl: 'https://icourse.fudan.edu.cn/ppt/a/2.jpg'}
+        {order: 1, seconds: 0, at: '00:00', imageUrl: 'https://icourse.fudan.edu.cn/ppt/a/1.jpg', text: '极限的定义'},
+        {order: 2, seconds: 65, at: '01:05', imageUrl: 'https://icourse.fudan.edu.cn/ppt/a/2.jpg'}
     ]
     const transcript = [
         {start: 5, end: 10, text: '第一段'},
-        {start: 65, end: 70, text: '第二段'}
+        {start: 70, end: 80, text: '第二段'}
     ]
 
-    it('prefers PPT text when present', () => {
-        const material = chooseMaterial(slides, transcript)
+    it('builds a PPT-only material from slide text', () => {
+        const material = pptMaterial(slides)
         expect(material?.source).toBe('ppt')
-        expect(material?.segments).toEqual([{text: '第 1 页：极限的定义'}])
+        expect(material?.segments).toEqual([{at: '00:00', text: '【课件第 1 页】极限的定义'}])
+        expect(material?.slideCount).toBe(1)
+        expect(material?.speechCount).toBe(0)
     })
 
-    it('falls back to the transcript when slides have no text', () => {
-        const material = chooseMaterial([{order: 1, imageUrl: 'https://icourse.fudan.edu.cn/ppt/a/1.jpg'}], transcript)
+    it('builds a transcript-only material when there is no slide text', () => {
+        const material = transcriptMaterial(transcript)
         expect(material?.source).toBe('transcript')
         expect(material?.segments).toEqual([
             {at: '00:05', text: '第一段'},
-            {at: '01:05', text: '第二段'}
+            {at: '01:10', text: '第二段'}
         ])
+        expect(material?.speechCount).toBe(2)
+    })
+
+    it('combines OCR slide text and transcript in time order', () => {
+        const ocr = {'https://icourse.fudan.edu.cn/ppt/a/1.jpg': '极限的定义', 'https://icourse.fudan.edu.cn/ppt/a/2.jpg': '例题：求极限'}
+        const material = combineMaterial(slides, ocr, transcript)
+        expect(material?.source).toBe('mixed')
+        expect(material?.segments).toEqual([
+            {at: '00:00', text: '【课件第 1 页】极限的定义'},
+            {at: '00:05', text: '第一段'},
+            {at: '01:05', text: '【课件第 2 页】例题：求极限'},
+            {at: '01:10', text: '第二段'}
+        ])
+        expect(material?.slideCount).toBe(2)
+        expect(material?.speechCount).toBe(2)
+    })
+
+    it('falls back to the transcript when OCR produced nothing', () => {
+        const material = combineMaterial(slides.map(slide => ({...slide, text: undefined})), {}, transcript)
+        expect(material?.source).toBe('transcript')
+        expect(material?.slideCount).toBe(0)
     })
 
     it('returns null when there is no usable material', () => {
-        expect(chooseMaterial([], [])).toBeNull()
+        expect(combineMaterial([], {}, [])).toBeNull()
+        expect(pptMaterial([])).toBeNull()
+        expect(transcriptMaterial([])).toBeNull()
     })
 
     it('formats clocks and fingerprints stably', () => {
@@ -41,8 +67,13 @@ describe('material', () => {
         expect(clock(3725)).toBe('1:02:05')
         expect(fingerprint([{text: 'a'}])).toBe(fingerprint([{text: 'a'}]))
         expect(fingerprint([{text: 'a'}])).not.toBe(fingerprint([{text: 'b'}]))
-        expect(pptMaterial([])).toBeNull()
-        expect(transcriptMaterial([])).toBeNull()
+    })
+})
+
+describe('cleanOcrText', () => {
+    it('trims lines, collapses spaces and drops empty lines', () => {
+        expect(cleanOcrText('  定 义   域\n\n  值域  \r\n ')).toBe('定 义 域\n值域')
+        expect(cleanOcrText('x'.repeat(5000))).toHaveLength(4000)
     })
 })
 
@@ -65,6 +96,15 @@ describe('prompts', () => {
             expect(messages.reduce((sum: number, item: PluginLlmMessage) => sum + item.content.length, 0)).toBeLessThanOrEqual(48000)
             for (const item of messages) expect(item.content.length).toBeLessThanOrEqual(24000)
         }
+    })
+
+    it('asks for slide-aware student notes with formulas and sources', () => {
+        const map = mapMessages(1, 2, '素材', '讲次').map(item => item.content).join('\n')
+        expect(map).toContain('课件第 N 页')
+        expect(map).toContain('LaTeX')
+        const reduce = reduceMessages('讲次', '提纲').map(item => item.content).join('\n')
+        expect(reduce).toContain('定理与公式')
+        expect(reduce).toContain('推导')
     })
 })
 
@@ -89,17 +129,20 @@ function fakeLlm(outlineLength: number) {
 }
 
 describe('generateNotes', () => {
-    it('maps each chunk then reduces to the final note', async () => {
+    it('maps each chunk then reduces to the final note and reports outlines', async () => {
         const fake = fakeLlm(50)
         const progress: string[] = []
+        const outlines: string[] = []
         const result = await generateNotes('讲次', [{text: '素材'}], fake.llm, {
-            onProgress: info => progress.push(info.phase)
+            onProgress: info => progress.push(info.phase),
+            onOutline: (index, outline) => outlines.push(index + ':' + outline.length)
         })
         expect(fake.calls).toHaveLength(2)
         expect(fake.calls[0][1].content).toContain('第 1/1 段')
-        expect(fake.calls[1][1].content).toContain('## 本节概览')
+        expect(fake.calls[1][1].content).toContain('## 本节速览')
         expect(result).toHaveLength(50)
         expect(progress).toEqual(['map', 'final'])
+        expect(outlines).toEqual(['1:50'])
     })
 
     it('adds merge rounds when outlines exceed the reduce budget', async () => {
