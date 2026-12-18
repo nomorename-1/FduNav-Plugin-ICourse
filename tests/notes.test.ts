@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from '../src/notes/chunk'
 import {generateNotes} from '../src/notes/generate'
-import {clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
+import {cleanTranscript, clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
 import {cleanOcrText} from '../src/notes/ocr-text'
 import {mapMessages, mergeMessages, reduceMessages} from '../src/notes/prompts'
 import {noteKey} from '../src/store'
@@ -175,5 +175,35 @@ describe('generateNotes', () => {
 describe('store keys', () => {
     it('namespaces notes by course and lecture', () => {
         expect(noteKey('123', '456')).toBe('note:123:456')
+    })
+})
+
+describe('cleanTranscript', () => {
+    it('drops filler segments and consecutive duplicates', () => {
+        const segments = [
+            {start: 0, end: 2, text: '嗯'},
+            {start: 2, end: 4, text: '啊。'},
+            {start: 4, end: 8, text: '今天我们讲极限的定义'},
+            {start: 8, end: 12, text: '今天我们讲极限的定义。'},
+            {start: 12, end: 14, text: '好的'},
+            {start: 14, end: 18, text: '下面看例题'}
+        ]
+        const cleaned = cleanTranscript(segments)
+        expect(cleaned.segments.map(s => s.text)).toEqual(['今天我们讲极限的定义', '下面看例题'])
+        expect(cleaned.removed).toBe(4)
+    })
+})
+
+describe('combineMaterial dedupe', () => {
+    it('keeps only the first slide with the same text', () => {
+        const slides = [
+            {order: 1, seconds: 0, at: '00:00', imageUrl: 'u1'},
+            {order: 2, seconds: 60, at: '01:00', imageUrl: 'u2'},
+            {order: 3, seconds: 120, at: '02:00', imageUrl: 'u3'}
+        ]
+        const ocr = {u1: '极限的定义', u2: '极限的定义', u3: '极限的运算法则'}
+        const material = combineMaterial(slides, ocr, [])
+        expect(material?.slideCount).toBe(2)
+        expect(material?.segments.map(s => s.text)).toEqual(['【课件第 1 页】极限的定义', '【课件第 3 页】极限的运算法则'])
     })
 })

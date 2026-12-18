@@ -29,7 +29,8 @@ function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
 }
 
 export function enhanceForOcr(image: HTMLImageElement): HTMLCanvasElement {
-    const scale = Math.min(2, Math.max(1.5, 1600 / Math.max(1, image.naturalWidth)))
+    const width = image.naturalWidth
+    const scale = width < 1024 ? Math.min(2, 1280 / Math.max(1, width)) : 1
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
@@ -60,6 +61,7 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
         langPath: ocrAsset('ocr/lang'),
         workerBlobURL: false
     })
+    const seen = new Map<string, string>()
     try {
         for (let index = 0; index < slides.length; index++) {
             options.signal?.throwIfAborted()
@@ -67,6 +69,13 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
             options.onProgress?.({index, count: slides.length, done: false})
             const image = await options.loadImage(slide)
             options.signal?.throwIfAborted()
+            const cachedText = seen.get(image)
+            if (cachedText !== undefined) {
+                if (cachedText) result[slide.imageUrl] = cachedText
+                options.onSlideText?.(slide, cachedText)
+                options.onProgress?.({index: index + 1, count: slides.length, done: true})
+                continue
+            }
             const canvas = enhanceForOcr(await loadImageElement(image))
             options.signal?.throwIfAborted()
             let recognized
@@ -77,6 +86,7 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
                 throw new Error(`OCR 识别第 ${slide.order} 页失败：${message}`)
             }
             const text = cleanOcrText(recognized.data.text || '')
+            seen.set(image, text)
             if (text) result[slide.imageUrl] = text
             options.onSlideText?.(slide, text)
             options.onProgress?.({index: index + 1, count: slides.length, done: true})

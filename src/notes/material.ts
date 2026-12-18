@@ -32,6 +32,45 @@ function clockToSeconds(value: string | undefined): number {
     return parts.reduce((sum, part) => sum * 60 + part, 0)
 }
 
+const filler = /^(?:嗯+|啊+|呃+|哦+|噢+|哎+|唉+|好+|好的|对+|是的|行|ok|okay|yeah|yes|no|so|um|uh|mm|hmm|所以|然后|那个|这个|就是|什么|怎么)$/i
+
+export function normalizeForDedupe(text: string): string {
+    return text.replace(/\s+/g, '').replace(/[，。、；：！？,.!?;:"'“”‘’()（）]/g, '').toLowerCase()
+}
+
+export function isFillerSegment(text: string): boolean {
+    const compact = text.replace(/\s+/g, '').replace(/[，。、；：！？,.!?;:]/g, '')
+    if (!compact) return true
+    if (compact.length <= 1) return true
+    return compact.length <= 4 && filler.test(compact)
+}
+
+export interface CleanedTranscript {
+    segments: TranscriptSegment[]
+    removed: number
+}
+
+export function cleanTranscript(segments: TranscriptSegment[]): CleanedTranscript {
+    const kept: TranscriptSegment[] = []
+    let removed = 0
+    let lastKey = ''
+    for (const segment of segments) {
+        const body = segment.text.trim()
+        if (!body || isFillerSegment(body)) {
+            removed++
+            continue
+        }
+        const key = normalizeForDedupe(body)
+        if (key && key === lastKey) {
+            removed++
+            continue
+        }
+        lastKey = key
+        kept.push(segment)
+    }
+    return {segments: kept, removed}
+}
+
 export function fingerprint(segments: MaterialSegment[]): string {
     const joined = segments.map(segment => segment.text).join('\n')
     let hash = 2166136261
@@ -69,9 +108,13 @@ export function transcriptMaterial(segments: TranscriptSegment[]): Material | nu
 
 export function combineMaterial(slides: PptSlide[], ocrText: Record<string, string>, transcript: TranscriptSegment[]): Material | null {
     const events: {seconds: number; at?: string; text: string; slide: boolean}[] = []
+    const seenSlides = new Set<string>()
     for (const slide of slides) {
         const body = (ocrText[slide.imageUrl] ?? slide.text ?? '').trim()
         if (!body) continue
+        const slideKey = normalizeForDedupe(body)
+        if (slideKey && seenSlides.has(slideKey)) continue
+        if (slideKey) seenSlides.add(slideKey)
         events.push({
             seconds: slide.seconds ?? clockToSeconds(slide.at),
             ...(slide.at ? {at: slide.at} : {}),
@@ -79,7 +122,7 @@ export function combineMaterial(slides: PptSlide[], ocrText: Record<string, stri
             text: `【课件第 ${slide.order} 页】${body}`
         })
     }
-    for (const segment of transcript) {
+    for (const segment of cleanTranscript(transcript).segments) {
         const body = segment.text.trim()
         if (!body) continue
         events.push({seconds: segment.start, at: clock(segment.start), slide: false, text: body})

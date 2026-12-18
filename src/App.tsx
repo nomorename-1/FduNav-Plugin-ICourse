@@ -18,6 +18,15 @@ type DetailTab = 'transcript' | 'ppt' | 'note'
 type TopTab = 'browse' | 'probe'
 
 const MAX_SLIDE_IMAGES = 60
+const MAX_OCR_SLIDES = 200
+
+function sampleSlides(slides: PptSlide[], limit: number): PptSlide[] {
+    if (slides.length <= limit) return slides
+    const step = slides.length / limit
+    const out: PptSlide[] = []
+    for (let index = 0; index < limit; index++) out.push(slides[Math.floor(index * step)])
+    return out
+}
 
 export default function App({client}: {client: PluginClient}) {
     const api = useMemo(() => createIcourseApi(client), [client])
@@ -356,47 +365,52 @@ export default function App({client}: {client: PluginClient}) {
             const hasSlideText = slideList.some(slide => (slide.text ?? '').trim().length > 0)
             let ocrMsPerSlide: number | null = null
             if (slideList.length > 0 && !hasSlideText && !ocrDone) {
-                const pending = slideList.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
-                const total = slideList.length
+                const chosen = sampleSlides(slideList, MAX_OCR_SLIDES)
+                const pending = chosen.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
+                const total = chosen.length
                 const offset = total - pending.length
-                const ocrStart = Date.now()
-                setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
+                const sampled = chosen.length < slideList.length
+                const sampleNote = sampled ? ` · 已从 ${slideList.length} 页均匀抽样` : ''
                 const localOcr: Record<string, string> = {...ocrTexts}
-                await ocrSlides(pending, {
-                    signal: controller.signal,
-                    loadImage: async slide => {
-                        const cached = slideImages[slide.imageUrl]
-                        if (cached) return cached
-                        try {
-                            const data = await api.slideImageData(slide.imageUrl)
-                            if (mounted.current) setSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
-                            return data
-                        } catch (error) {
-                            throw new Error(`读取课件第 ${slide.order} 页图片失败：${explainError(error)}`)
+                if (pending.length > 0) {
+                    const ocrStart = Date.now()
+                    setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
+                    await ocrSlides(pending, {
+                        signal: controller.signal,
+                        loadImage: async slide => {
+                            const cached = slideImages[slide.imageUrl]
+                            if (cached) return cached
+                            try {
+                                const data = await api.slideImageData(slide.imageUrl)
+                                if (mounted.current) setSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
+                                return data
+                            } catch (error) {
+                                throw new Error(`读取课件第 ${slide.order} 页图片失败：${explainError(error)}`)
+                            }
+                        },
+                        onProgress: info => {
+                            if (!mounted.current) return
+                            mark()
+                            const done = offset + (info.done ? info.index : Math.max(0, info.index - 1))
+                            const percent = Math.min(45, 5 + done / Math.max(1, total) * 40)
+                            setProgress({label: `识别课件文字（OCR）${Math.min(total, offset + info.index)}/${total}…${sampleNote}`, percent})
+                            const fresh = info.done ? info.index : Math.max(0, info.index - 1)
+                            if (fresh > 0) {
+                                ocrMsPerSlide = (Date.now() - ocrStart) / fresh
+                                setEta(estimateRemaining(ocrMsPerSlide, done, total))
+                            }
+                        },
+                        onSlideText: (slide, text) => {
+                            localOcr[slide.imageUrl] = text
+                            if (!mounted.current) return
+                            setOcrText(prev => ({...prev, [slide.imageUrl]: text}))
                         }
-                    },
-                    onProgress: info => {
-                        if (!mounted.current) return
-                        mark()
-                        const done = offset + (info.done ? info.index : Math.max(0, info.index - 1))
-                        const percent = Math.min(45, 5 + done / Math.max(1, total) * 40)
-                        setProgress({label: `识别课件文字（OCR）${Math.min(total, offset + info.index)}/${total}…`, percent})
-                        const fresh = info.done ? info.index : Math.max(0, info.index - 1)
-                        if (fresh > 0) {
-                            ocrMsPerSlide = (Date.now() - ocrStart) / fresh
-                            setEta(estimateRemaining(ocrMsPerSlide, done, total))
-                        }
-                    },
-                    onSlideText: (slide, text) => {
-                        localOcr[slide.imageUrl] = text
-                        if (!mounted.current) return
-                        setOcrText(prev => ({...prev, [slide.imageUrl]: text}))
-                    }
-                })
+                    })
+                }
                 ocrTexts = localOcr
                 if (mounted.current) setOcrComplete(true)
                 const byOrder: Record<string, string> = {}
-                for (const slide of slideList) {
+                for (const slide of chosen) {
                     const value = ocrTexts[slide.imageUrl]
                     if (typeof value === 'string') byOrder[String(slide.order)] = value
                 }
