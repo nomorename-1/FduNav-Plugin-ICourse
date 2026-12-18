@@ -1,0 +1,102 @@
+import type {PluginLlmMessage} from '@fdunav/sdk'
+import {chunkSegments} from './chunk'
+import type {MaterialSegment} from './material'
+import {mapMessages, mergeMessages, reduceMessages} from './prompts'
+
+export interface LlmLike {
+    stream(input: {requestId: string; messages: PluginLlmMessage[]}, onDelta: (text: string) => void): Promise<string>
+    cancel(requestId: string): Promise<boolean>
+}
+
+export type NotePhase = 'map' | 'merge' | 'final'
+
+export interface GenerateCallbacks {
+    onProgress?(info: {phase: NotePhase; index: number; count: number}): void
+    onPartial?(text: string): void
+    signal?: AbortSignal
+}
+
+export const REDUCE_INPUT_LIMIT = 20000
+
+let counter = 0
+
+function nextRequestId(): string {
+    return `icn-${Date.now().toString(36)}-${(++counter).toString(36)}`
+}
+
+function packParts(parts: string[], limit: number): string[] {
+    const batches: string[] = []
+    let current = ''
+    for (const part of parts) {
+        if (part.length > limit) {
+            if (current) {
+                batches.push(current)
+                current = ''
+            }
+            for (let index = 0; index < part.length; index += limit) {
+                batches.push(part.slice(index, index + limit))
+            }
+            continue
+        }
+        if (current && current.length + 2 + part.length > limit) {
+            batches.push(current)
+            current = ''
+        }
+        current = current ? `${current}\n\n${part}` : part
+    }
+    if (current) batches.push(current)
+    return batches
+}
+
+async function callStream(
+    llm: LlmLike, messages: PluginLlmMessage[], callbacks: GenerateCallbacks
+): Promise<string> {
+    const requestId = nextRequestId()
+    const onAbort = () => {
+        void llm.cancel(requestId).catch(() => undefined)
+    }
+    callbacks.signal?.addEventListener('abort', onAbort, {once: true})
+    try {
+        let streaming = ''
+        const result = await llm.stream({requestId, messages}, delta => {
+            streaming += delta
+            callbacks.onPartial?.(streaming)
+        })
+        const finalText = (result ?? streaming).trim()
+        if (!finalText) throw new Error('模型没有返回内容')
+        return finalText
+    } finally {
+        callbacks.signal?.removeEventListener('abort', onAbort)
+    }
+}
+
+export async function generateNotes(
+    title: string, segments: MaterialSegment[], llm: LlmLike, callbacks: GenerateCallbacks = {}
+): Promise<string> {
+    const chunks = chunkSegments(segments)
+    if (!chunks.length) throw new Error('没有可用于生成笔记的素材')
+
+    const outlines: string[] = []
+    for (let index = 0; index < chunks.length; index++) {
+        callbacks.signal?.throwIfAborted()
+        callbacks.onProgress?.({phase: 'map', index: index + 1, count: chunks.length})
+        outlines.push(await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title), callbacks))
+    }
+
+    let parts = outlines
+    let guard = 0
+    while (parts.length > 1 && parts.reduce((sum, part) => sum + part.length, 0) > REDUCE_INPUT_LIMIT && guard++ < 8) {
+        const batches = packParts(parts, REDUCE_INPUT_LIMIT)
+        if (batches.length >= parts.length) break
+        const merged: string[] = []
+        for (let index = 0; index < batches.length; index++) {
+            callbacks.signal?.throwIfAborted()
+            callbacks.onProgress?.({phase: 'merge', index: index + 1, count: batches.length})
+            merged.push(await callStream(llm, mergeMessages(title, batches[index]), callbacks))
+        }
+        parts = merged
+    }
+
+    callbacks.onProgress?.({phase: 'final', index: 1, count: 1})
+    return await callStream(llm, reduceMessages(title, parts.join('\n\n')), callbacks)
+}

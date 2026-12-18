@@ -1,0 +1,584 @@
+import {useEffect, useMemo, useRef, useState} from 'react'
+import type {PluginClient} from '@fdunav/sdk'
+import {createIcourseApi, explainError, findTerms, ICOURSE_ORIGIN, livingroomUrl, type TermInfo} from './api/icourse'
+import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, TranscriptSegment} from './api/types'
+import {runProbe, type ProbeStep} from './api/probe'
+import {generateNotes, type NotePhase} from './notes/generate'
+import {chooseMaterial, clock} from './notes/material'
+import {loadNote, loadSettings, saveNote, saveSettings, type Settings, type StoredNote} from './store'
+
+type DetailTab = 'transcript' | 'ppt' | 'note'
+type TopTab = 'browse' | 'probe'
+
+const MAX_SLIDE_IMAGES = 60
+
+export default function App({client}: {client: PluginClient}) {
+    const api = useMemo(() => createIcourseApi(client), [client])
+    const [topTab, setTopTab] = useState<TopTab>('browse')
+    const [mode, setMode] = useState<'mine' | 'search'>('mine')
+    const [settings, setSettings] = useState<Settings>({})
+    const [terms, setTerms] = useState<TermInfo[] | null>(null)
+    const [term, setTerm] = useState('')
+    const [termsBusy, setTermsBusy] = useState(false)
+    const [courses, setCourses] = useState<IcourseCourse[]>([])
+    const [coursesBusy, setCoursesBusy] = useState(false)
+    const [coursesError, setCoursesError] = useState('')
+    const [filter, setFilter] = useState('')
+    const [course, setCourse] = useState<IcourseCourse | null>(null)
+    const [detail, setDetail] = useState<CourseDetail | null>(null)
+    const [detailBusy, setDetailBusy] = useState(false)
+    const [detailError, setDetailError] = useState('')
+    const [lecture, setLecture] = useState<IcourseLecture | null>(null)
+    const [detailTab, setDetailTab] = useState<DetailTab>('transcript')
+    const [transcript, setTranscript] = useState<TranscriptSegment[] | null>(null)
+    const [transcriptBusy, setTranscriptBusy] = useState(false)
+    const [transcriptError, setTranscriptError] = useState('')
+    const [showAllTranscript, setShowAllTranscript] = useState(false)
+    const [slides, setSlides] = useState<PptSlide[] | null>(null)
+    const [pptBusy, setPptBusy] = useState(false)
+    const [pptError, setPptError] = useState('')
+    const [slideImages, setSlideImages] = useState<Record<string, string>>({})
+    const [slideImageNote, setSlideImageNote] = useState('')
+    const [note, setNote] = useState<StoredNote | null>(null)
+    const [draft, setDraft] = useState('')
+    const [dirty, setDirty] = useState(false)
+    const [noteMessage, setNoteMessage] = useState('')
+    const [generating, setGenerating] = useState(false)
+    const [progress, setProgress] = useState('')
+    const [generateError, setGenerateError] = useState('')
+    const [openError, setOpenError] = useState('')
+    const abortRef = useRef<AbortController | null>(null)
+    const mounted = useRef(true)
+
+    useEffect(() => {
+        mounted.current = true
+        void (async () => {
+            try {
+                const loaded = await loadSettings(client)
+                if (!mounted.current) return
+                setSettings(loaded)
+                void loadMyCourses(loaded)
+            } catch (error) {
+                if (mounted.current) setCoursesError(explainError(error))
+            }
+        })()
+        return () => {
+            mounted.current = false
+            abortRef.current?.abort()
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [client])
+
+    function persist(next: Settings) {
+        setSettings(next)
+        void saveSettings(client, next).catch(() => undefined)
+    }
+
+    async function loadMyCourses(base: Settings = settings) {
+        setCoursesBusy(true)
+        setCoursesError('')
+        setMode('mine')
+        try {
+            const page = await api.myCourses({perPage: 50})
+            if (!mounted.current) return
+            setCourses(page.list)
+            if (base.lastCourseId) {
+                const previous = page.list.find(item => item.id === base.lastCourseId)
+                if (previous) openCourse(previous)
+            }
+        } catch (error) {
+            if (mounted.current) setCoursesError(explainError(error))
+        } finally {
+            if (mounted.current) setCoursesBusy(false)
+        }
+    }
+
+    async function ensureTerms() {
+        if (terms || termsBusy) return
+        setTermsBusy(true)
+        try {
+            const found = await findTerms(api)
+            if (!mounted.current) return
+            setTerms(found)
+            if (found.length) setTerm(found[0].term)
+            else setCoursesError('没有在 iCourse 上找到可搜索的学期')
+        } catch (error) {
+            if (mounted.current) setCoursesError(explainError(error))
+        } finally {
+            if (mounted.current) setTermsBusy(false)
+        }
+    }
+
+    async function runSearch() {
+        setCoursesBusy(true)
+        setCoursesError('')
+        try {
+            let currentTerm = term
+            if (!currentTerm) {
+                const found = terms ?? await findTerms(api)
+                if (!terms) setTerms(found)
+                currentTerm = found[0]?.term ?? ''
+                if (currentTerm) setTerm(currentTerm)
+            }
+            if (!currentTerm) {
+                setCoursesError('没有找到可搜索的学期')
+                return
+            }
+            const page = await api.courseList(currentTerm, {perPage: 50, title: filter.trim() || undefined})
+            if (!mounted.current) return
+            setCourses(page.list)
+            if (!page.list.length) setCoursesError('没有搜索到匹配的课程')
+        } catch (error) {
+            if (mounted.current) setCoursesError(explainError(error))
+        } finally {
+            if (mounted.current) setCoursesBusy(false)
+        }
+    }
+
+    function switchMode(next: 'mine' | 'search') {
+        setMode(next)
+        setCoursesError('')
+        if (next === 'mine') void loadMyCourses()
+        else void ensureTerms()
+    }
+
+    function confirmDiscard(): boolean {
+        return !dirty || window.confirm('当前笔记有未保存的修改，切换会丢失，继续吗？')
+    }
+
+    function openCourse(target: IcourseCourse) {
+        if (!confirmDiscard()) return
+        abortRef.current?.abort()
+        setCourse(target)
+        setLecture(null)
+        setDetail(null)
+        setDetailError('')
+        setTranscript(null)
+        setSlides(null)
+        setSlideImages({})
+        setSlideImageNote('')
+        setNote(null)
+        setDraft('')
+        setDirty(false)
+        setNoteMessage('')
+        setGenerateError('')
+        setOpenError('')
+        persist({...settings, lastCourseId: target.id})
+        setDetailBusy(true)
+        void (async () => {
+            try {
+                const loaded = await api.courseDetail(target.id)
+                if (mounted.current) setDetail(loaded)
+            } catch (error) {
+                if (mounted.current) setDetailError(explainError(error))
+            } finally {
+                if (mounted.current) setDetailBusy(false)
+            }
+        })()
+    }
+
+    function openLecture(target: IcourseLecture) {
+        if (!confirmDiscard()) return
+        abortRef.current?.abort()
+        abortRef.current = null
+        setLecture(target)
+        setDetailTab('transcript')
+        setTranscript(null)
+        setTranscriptError('')
+        setShowAllTranscript(false)
+        setSlides(null)
+        setPptError('')
+        setSlideImages({})
+        setSlideImageNote('')
+        setNote(null)
+        setDraft('')
+        setDirty(false)
+        setNoteMessage('')
+        setGenerateError('')
+        setProgress('')
+        setOpenError('')
+        persist({...settings, lastLectureId: target.id})
+        void loadTranscript(target.id)
+        if (course) void loadStoredNote(course.id, target.id)
+    }
+
+    async function loadTranscript(id: string) {
+        setTranscriptBusy(true)
+        setTranscriptError('')
+        try {
+            const data = await api.transcript(id)
+            if (mounted.current) setTranscript(data)
+        } catch (error) {
+            if (mounted.current) setTranscriptError(explainError(error))
+        } finally {
+            if (mounted.current) setTranscriptBusy(false)
+        }
+    }
+
+    async function loadStoredNote(courseId: string, lectureId: string) {
+        try {
+            const stored = await loadNote(client, courseId, lectureId)
+            if (!mounted.current) return
+            setNote(stored)
+            setDraft(stored?.markdown ?? '')
+            setDirty(false)
+        } catch {
+            /* storage read failure is reported when saving */
+        }
+    }
+
+    async function loadSlides() {
+        if (!course || !lecture) return
+        setPptBusy(true)
+        setPptError('')
+        try {
+            const data = await api.pptIndex(course.id, lecture.id)
+            if (mounted.current) setSlides(data)
+        } catch (error) {
+            if (mounted.current) setPptError(explainError(error))
+        } finally {
+            if (mounted.current) setPptBusy(false)
+        }
+    }
+
+    async function loadSlideImages() {
+        if (!slides || !slides.length) return
+        setSlideImageNote('')
+        const targets = slides.slice(0, MAX_SLIDE_IMAGES).filter(slide => !slideImages[slide.imageUrl])
+        let failed = 0
+        for (let index = 0; index < targets.length; index += 3) {
+            const batch = targets.slice(index, index + 3)
+            const results = await Promise.all(batch.map(async slide => {
+                try {
+                    return {url: slide.imageUrl, data: await api.slideImageData(slide.imageUrl)}
+                } catch {
+                    failed++
+                    return {url: slide.imageUrl, data: ''}
+                }
+            }))
+            if (!mounted.current) return
+            setSlideImages(prev => {
+                const next = {...prev}
+                for (const result of results) if (result.data) next[result.url] = result.data
+                return next
+            })
+        }
+        if (mounted.current) {
+            const total = slides.length
+            const parts: string[] = []
+            if (failed) parts.push(`${failed} 张图片加载失败`)
+            if (total > MAX_SLIDE_IMAGES) parts.push(`只加载前 ${MAX_SLIDE_IMAGES} 张（共 ${total} 张）`)
+            setSlideImageNote(parts.join('；'))
+        }
+    }
+
+    async function generate() {
+        if (!course || !lecture || generating) return
+        setGenerating(true)
+        setGenerateError('')
+        setNoteMessage('')
+        setProgress('准备素材…')
+        const controller = new AbortController()
+        abortRef.current = controller
+        let phase: NotePhase = 'map'
+        try {
+            let slideList = slides
+            if (slideList === null) {
+                try {
+                    slideList = await api.pptIndex(course.id, lecture.id)
+                    if (mounted.current) setSlides(slideList)
+                } catch {
+                    slideList = []
+                }
+            }
+            let transcriptList = transcript
+            if (transcriptList === null) {
+                try {
+                    transcriptList = await api.transcript(lecture.id)
+                    if (mounted.current) setTranscript(transcriptList)
+                } catch {
+                    transcriptList = []
+                }
+            }
+            const material = chooseMaterial(slideList, transcriptList)
+            if (!material) throw new Error('这一讲没有可用的 PPT 文字或文字稿素材，无法生成笔记')
+            const markdown = await generateNotes(lecture.title, material.segments, client.llm, {
+                signal: controller.signal,
+                onProgress: info => {
+                    phase = info.phase
+                    if (!mounted.current) return
+                    if (info.phase === 'map') setProgress(`第 ${info.index}/${info.count} 段：提炼要点…`)
+                    else if (info.phase === 'merge') setProgress(`合并提纲 ${info.index}/${info.count}…`)
+                    else setProgress('生成最终笔记…')
+                },
+                onPartial: text => {
+                    if (phase === 'final' && mounted.current) setDraft(text)
+                }
+            })
+            if (!mounted.current) return
+            setDraft(markdown)
+            setDirty(false)
+            const stored: StoredNote = {
+                markdown,
+                updatedAt: new Date().toISOString(),
+                fingerprint: material.fingerprint,
+                source: material.source,
+                title: lecture.title
+            }
+            await saveNote(client, course.id, lecture.id, stored)
+            if (mounted.current) {
+                setNote(stored)
+                setNoteMessage(material.source === 'ppt' ? '已用 PPT 文字生成并保存' : '已用文字稿生成并保存')
+            }
+        } catch (error) {
+            if (!mounted.current) return
+            setGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
+        } finally {
+            if (mounted.current) {
+                setGenerating(false)
+                setProgress('')
+            }
+            abortRef.current = null
+        }
+    }
+
+    async function saveCurrentNote() {
+        if (!course || !lecture) return
+        try {
+            const stored: StoredNote = {
+                markdown: draft,
+                updatedAt: new Date().toISOString(),
+                title: lecture.title,
+                ...(note?.fingerprint ? {fingerprint: note.fingerprint} : {}),
+                ...(note?.source ? {source: note.source} : {})
+            }
+            await saveNote(client, course.id, lecture.id, stored)
+            if (!mounted.current) return
+            setNote(stored)
+            setDirty(false)
+            setNoteMessage('已保存')
+        } catch (error) {
+            if (mounted.current) setNoteMessage(explainError(error))
+        }
+    }
+
+    async function copyNote() {
+        try {
+            await navigator.clipboard.writeText(draft)
+            if (mounted.current) setNoteMessage('已复制到剪贴板')
+        } catch {
+            if (mounted.current) setNoteMessage('复制失败，请手动选中文本框内容复制')
+        }
+    }
+
+    async function openOriginal() {
+        if (!course || !lecture) return
+        setOpenError('')
+        try {
+            await client.browser.open({
+                url: livingroomUrl(course.id, lecture.id),
+                title: `${lecture.title} · iCourse`.slice(0, 80),
+                allowedOrigins: [ICOURSE_ORIGIN],
+                auth: 'fudan-uis'
+            })
+        } catch (error) {
+            if (mounted.current) setOpenError(explainError(error))
+        }
+    }
+
+    function changeTab(tab: DetailTab) {
+        setDetailTab(tab)
+        if (tab === 'ppt' && slides === null && !pptBusy) void loadSlides()
+        if (tab === 'note' || tab === 'ppt' || tab === 'transcript') {
+            if (tab === 'note' && note === null && course && lecture && !dirty) void loadStoredNote(course.id, lecture.id)
+        }
+    }
+
+    const visibleCourses = useMemo(() => {
+        const keyword = filter.trim().toLowerCase()
+        if (!keyword) return courses
+        return courses.filter(item => `${item.title} ${item.teacher} ${item.department ?? ''}`.toLowerCase().includes(keyword))
+    }, [courses, filter])
+
+    const transcriptVisible = transcript ? (showAllTranscript ? transcript : transcript.slice(0, 200)) : []
+
+    return (
+        <div className="app">
+            <header className="topbar">
+                <h1>iCourse 课堂笔记</h1>
+                <nav className="tabs">
+                    <button className={topTab === 'browse' ? 'tab active' : 'tab'} onClick={() => setTopTab('browse')}>课程</button>
+                    <button className={topTab === 'probe' ? 'tab active' : 'tab'} onClick={() => setTopTab('probe')}>诊断</button>
+                </nav>
+            </header>
+
+            {topTab === 'probe' ? <ProbePanel client={client} /> : (
+                <div className="columns">
+                    <section className="pane courses">
+                        <div className="pane-head">
+                            <h2>课程</h2>
+                            <button onClick={() => void (mode === 'mine' ? loadMyCourses() : runSearch())} disabled={coursesBusy}>{coursesBusy ? '读取中…' : '刷新'}</button>
+                        </div>
+                        <div className="tags">
+                            <button className={mode === 'mine' ? 'tag active' : 'tag'} onClick={() => switchMode('mine')}>我的课程</button>
+                            <button className={mode === 'search' ? 'tag active' : 'tag'} onClick={() => switchMode('search')}>全站搜索</button>
+                        </div>
+                        {mode === 'search' && (terms && terms.length > 0
+                            ? <select className="term-select" value={term} disabled={termsBusy} onChange={event => setTerm(event.target.value)}>
+                                {terms.map(item => <option key={item.term} value={item.term}>{item.name || item.term}（{item.total} 门）</option>)}
+                              </select>
+                            : <p className="hint">{termsBusy ? '正在探测学期…' : '暂未探测到学期'}</p>)}
+                        <input className="search" type="search" placeholder={mode === 'mine' ? '在我的课程中筛选' : '输入课程名/教师后点「刷新」搜索'} value={filter}
+                            onChange={event => setFilter(event.target.value)} />
+                        {coursesError && <p className="error" role="alert">{coursesError}</p>}
+                        {coursesBusy && <p className="hint">正在读取课程…</p>}
+                        <ul className="list">
+                            {visibleCourses.map(item => (
+                                <li key={item.id}>
+                                    <button className={course?.id === item.id ? 'item active' : 'item'}
+                                        onClick={() => openCourse(item)}>
+                                        <b>{item.title}</b>
+                                        <small>{[item.teacher, item.department].filter(Boolean).join(' · ') || '—'}</small>
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
+
+                    <section className="pane lectures">
+                        <div className="pane-head"><h2>讲次</h2>{detail && <small>{detail.title}</small>}</div>
+                        {!course && <p className="hint">先选择一门课程</p>}
+                        {detailBusy && <p className="hint">正在读取讲次…</p>}
+                        {detailError && <p className="error" role="alert">{detailError}</p>}
+                        {detail && detail.lectures.length === 0 && !detailBusy && <p className="hint">这门课暂无讲次</p>}
+                        <ul className="list">
+                            {detail?.lectures.map(item => (
+                                <li key={item.id}>
+                                    <button className={lecture?.id === item.id ? 'item active' : 'item'} onClick={() => openLecture(item)}>
+                                        <b>{item.title}</b>
+                                        <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'}</small>
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
+
+                    <section className="pane detail">
+                        {!lecture ? <p className="hint">选择讲次后查看文字稿、课件并生成笔记</p> : (
+                            <>
+                                <div className="detail-head">
+                                    <div>
+                                        <h2>{lecture.title}</h2>
+                                        <small>{[course?.title, lecture.date, lecture.lecturer].filter(Boolean).join(' · ')}</small>
+                                    </div>
+                                    <button onClick={() => void openOriginal()}>打开 iCourse 原页</button>
+                                </div>
+                                {openError && <p className="error" role="alert">{openError}</p>}
+                                <nav className="tabs">
+                                    <button className={detailTab === 'transcript' ? 'tab active' : 'tab'} onClick={() => changeTab('transcript')}>文字稿</button>
+                                    <button className={detailTab === 'ppt' ? 'tab active' : 'tab'} onClick={() => changeTab('ppt')}>课件 PPT</button>
+                                    <button className={detailTab === 'note' ? 'tab active' : 'tab'} onClick={() => changeTab('note')}>笔记</button>
+                                </nav>
+
+                                {detailTab === 'transcript' && (
+                                    <div className="tab-body">
+                                        {transcriptBusy && <p className="hint">正在读取文字稿…</p>}
+                                        {transcriptError && <div className="error-row"><p className="error" role="alert">{transcriptError}</p><button onClick={() => void loadTranscript(lecture.id)}>重试</button></div>}
+                                        {transcript && transcript.length === 0 && <p className="hint">平台未提供这一讲的文字稿</p>}
+                                        {transcript && transcript.length > 0 && (
+                                            <div className="transcript">
+                                                {transcriptVisible.map((segment, index) => (
+                                                    <p key={index}><span className="at">{clock(segment.start)}</span>{segment.text}</p>
+                                                ))}
+                                                {!showAllTranscript && transcript.length > 200 && (
+                                                    <button onClick={() => setShowAllTranscript(true)}>显示全部（共 {transcript.length} 段）</button>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {detailTab === 'ppt' && (
+                                    <div className="tab-body">
+                                        {pptBusy && <p className="hint">正在读取课件索引…</p>}
+                                        {pptError && <div className="error-row"><p className="error" role="alert">{pptError}</p><button onClick={() => void loadSlides()}>重试</button></div>}
+                                        {slides && slides.length === 0 && <p className="hint">平台未给出这一讲的课件</p>}
+                                        {slides && slides.length > 0 && (
+                                            <>
+                                                <div className="toolbar">
+                                                    <small>共 {slides.length} 页{slides.some(s => s.text) ? '（索引含文字）' : '（索引不含文字，笔记将用文字稿）'}</small>
+                                                    <button onClick={() => void loadSlideImages()}>加载图片（前 {MAX_SLIDE_IMAGES} 张）</button>
+                                                </div>
+                                                {slideImageNote && <p className="hint">{slideImageNote}</p>}
+                                                <div className="slides">
+                                                    {slides.map(slide => (
+                                                        <figure key={slide.imageUrl} className="slide">
+                                                            {slideImages[slide.imageUrl]
+                                                                ? <img src={slideImages[slide.imageUrl]} alt={`第 ${slide.order} 页`} />
+                                                                : <div className="slide-placeholder">第 {slide.order} 页{slide.at ? ` · ${slide.at}` : ''}</div>}
+                                                            {slide.text && <figcaption>{slide.text}</figcaption>}
+                                                        </figure>
+                                                    ))}
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                )}
+
+                                {detailTab === 'note' && (
+                                    <div className="tab-body">
+                                        <div className="toolbar">
+                                            <button className="primary" disabled={generating} onClick={() => void generate()}>生成课堂笔记</button>
+                                            {generating && <button onClick={() => abortRef.current?.abort()}>停止</button>}
+                                            <button disabled={!draft.trim() || generating} onClick={() => void saveCurrentNote()}>保存</button>
+                                            <button disabled={!draft.trim()} onClick={() => void copyNote()}>复制 Markdown</button>
+                                        </div>
+                                        {progress && <p className="hint">{progress}</p>}
+                                        {generateError && <p className="error" role="alert">{generateError}</p>}
+                                        {noteMessage && <p className="hint">{noteMessage}</p>}
+                                        {note && <p className="hint">上次保存：{note.updatedAt}</p>}
+                                        <textarea className="note-editor" value={draft} spellCheck={false}
+                                            placeholder="点击「生成课堂笔记」：优先使用课件 PPT 的文字，没有时回退到平台文字稿；生成后可在此编辑。"
+                                            onChange={event => {
+                                                setDraft(event.target.value)
+                                                setDirty(true)
+                                                setNoteMessage('')
+                                            }} />
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </section>
+                </div>
+            )}
+        </div>
+    )
+}
+
+function ProbePanel({client}: {client: PluginClient}) {
+    const [steps, setSteps] = useState<ProbeStep[]>([])
+    const [busy, setBusy] = useState(false)
+    async function run() {
+        setBusy(true)
+        setSteps([])
+        try {
+            await runProbe(client, step => setSteps(prev => [...prev, step]))
+        } finally {
+            setBusy(false)
+        }
+    }
+    return (
+        <div className="probe">
+            <p className="hint">在已连校园网、已登录 FduNav 账号时运行：确认插件沙箱能否访问 iCourse 接口（阶段 0 探针）。</p>
+            <button className="primary" disabled={busy} onClick={() => void run()}>{busy ? '检测中…' : '运行诊断'}</button>
+            <ul className="probe-steps">
+                {steps.map((step, index) => (
+                    <li key={index} className={step.ok ? 'ok' : 'bad'}>
+                        <b>{step.ok ? '✓' : '✗'} {step.name}</b>
+                        <div>{step.detail}</div>
+                    </li>
+                ))}
+            </ul>
+        </div>
+    )
+}
