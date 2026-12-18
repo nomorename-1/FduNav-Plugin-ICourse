@@ -6,7 +6,13 @@ import {runProbe, type ProbeStep} from './api/probe'
 import {generateNotes, type NotePhase} from './notes/generate'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
-import {loadNote, loadSettings, saveNote, saveSettings, type Settings, type StoredNote} from './store'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import rehypeKatex from 'rehype-katex'
+import 'katex/dist/katex.min.css'
+import {estimateRemaining, formatEta} from './notes/eta'
+import {loadNote, loadOcr, loadSettings, saveNote, saveOcr, saveSettings, type Settings, type StoredNote} from './store'
 
 type DetailTab = 'transcript' | 'ppt' | 'note'
 type TopTab = 'browse' | 'probe'
@@ -50,10 +56,15 @@ export default function App({client}: {client: PluginClient}) {
     const [ocrText, setOcrText] = useState<Record<string, string>>({})
     const [ocrComplete, setOcrComplete] = useState(false)
     const [elapsed, setElapsed] = useState(0)
+    const [eta, setEta] = useState<number | null>(null)
+    const [noteView, setNoteView] = useState<'preview' | 'edit'>('preview')
     const [generateError, setGenerateError] = useState('')
     const [openError, setOpenError] = useState('')
     const abortRef = useRef<AbortController | null>(null)
+    const partialRef = useRef('')
+    const partialTimer = useRef<number | null>(null)
     const mounted = useRef(true)
+    const settingsRef = useRef<Settings>({})
 
     useEffect(() => {
         mounted.current = true
@@ -61,6 +72,7 @@ export default function App({client}: {client: PluginClient}) {
             try {
                 const loaded = await loadSettings(client)
                 if (!mounted.current) return
+                settingsRef.current = loaded
                 setSettings(loaded)
                 void loadMyCourses(loaded)
             } catch (error) {
@@ -74,7 +86,9 @@ export default function App({client}: {client: PluginClient}) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [client])
 
-    function persist(next: Settings) {
+    function persist(patch: Settings) {
+        const next = {...settingsRef.current, ...patch}
+        settingsRef.current = next
         setSettings(next)
         void saveSettings(client, next).catch(() => undefined)
     }
@@ -166,13 +180,14 @@ export default function App({client}: {client: PluginClient}) {
         setOcrComplete(false)
         setOutlines([])
         setProgress(null)
+        setEta(null)
         setNote(null)
         setDraft('')
         setDirty(false)
         setNoteMessage('')
         setGenerateError('')
         setOpenError('')
-        persist({...settings, lastCourseId: target.id})
+        persist({lastCourseId: target.id})
         setDetailBusy(true)
         void (async () => {
             try {
@@ -208,8 +223,10 @@ export default function App({client}: {client: PluginClient}) {
         setOutlines([])
         setOcrText({})
         setOcrComplete(false)
+        setEta(null)
+        setNoteView('preview')
         setOpenError('')
-        persist({...settings, lastLectureId: target.id})
+        persist({lastLectureId: target.id})
         void loadTranscript(target.id)
         if (course) void loadStoredNote(course.id, target.id)
     }
@@ -320,12 +337,32 @@ export default function App({client}: {client: PluginClient}) {
             }
 
             let ocrTexts = ocrText
+            let ocrDone = ocrComplete
+            if (slideList.length > 0 && Object.keys(ocrTexts).length === 0) {
+                const stored = await loadOcr(client, course.id, lecture.id)
+                if (stored) {
+                    const mapped: Record<string, string> = {}
+                    for (const slide of slideList) {
+                        const value = stored[String(slide.order)]
+                        if (typeof value === 'string') mapped[slide.imageUrl] = value
+                    }
+                    if (Object.keys(mapped).length > 0) {
+                        ocrTexts = mapped
+                        if (mounted.current) setOcrText(mapped)
+                        ocrDone = slideList.every(slide => Object.hasOwn(mapped, slide.imageUrl))
+                    }
+                }
+            }
             const hasSlideText = slideList.some(slide => (slide.text ?? '').trim().length > 0)
-            if (slideList.length > 0 && !hasSlideText && !ocrComplete) {
+            let ocrMsPerSlide: number | null = null
+            if (slideList.length > 0 && !hasSlideText && !ocrDone) {
                 const pending = slideList.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
                 const total = slideList.length
                 const offset = total - pending.length
-                const recognized = await ocrSlides(pending, {
+                const ocrStart = Date.now()
+                setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
+                const localOcr: Record<string, string> = {...ocrTexts}
+                await ocrSlides(pending, {
                     signal: controller.signal,
                     loadImage: async slide => {
                         const cached = slideImages[slide.imageUrl]
@@ -344,18 +381,36 @@ export default function App({client}: {client: PluginClient}) {
                         const done = offset + (info.done ? info.index : Math.max(0, info.index - 1))
                         const percent = Math.min(45, 5 + done / Math.max(1, total) * 40)
                         setProgress({label: `识别课件文字（OCR）${Math.min(total, offset + info.index)}/${total}…`, percent})
+                        const fresh = info.done ? info.index : Math.max(0, info.index - 1)
+                        if (fresh > 0) {
+                            ocrMsPerSlide = (Date.now() - ocrStart) / fresh
+                            setEta(estimateRemaining(ocrMsPerSlide, done, total))
+                        }
                     },
                     onSlideText: (slide, text) => {
+                        localOcr[slide.imageUrl] = text
                         if (!mounted.current) return
                         setOcrText(prev => ({...prev, [slide.imageUrl]: text}))
                     }
                 })
-                ocrTexts = {...ocrTexts, ...recognized}
+                ocrTexts = localOcr
                 if (mounted.current) setOcrComplete(true)
+                const byOrder: Record<string, string> = {}
+                for (const slide of slideList) {
+                    const value = ocrTexts[slide.imageUrl]
+                    if (typeof value === 'string') byOrder[String(slide.order)] = value
+                }
+                void saveOcr(client, course.id, lecture.id, byOrder).catch(() => undefined)
             }
 
             const material = combineMaterial(slideList, ocrTexts, transcriptList)
             if (!material) throw new Error('这一讲没有可用的课件文字或文字稿素材，无法生成笔记')
+            let chunkMs: number | null = null
+            let finalMs: number | null = null
+            let mapStart = 0
+            let mergeStart = 0
+            let finalStart = 0
+            const tailEstimate = settingsRef.current.lastFinalMs ?? 40000
             const markdown = await generateNotes(lecture.title, material.segments, client.llm, {
                 signal: controller.signal,
                 onProgress: info => {
@@ -363,26 +418,51 @@ export default function App({client}: {client: PluginClient}) {
                     if (!mounted.current) return
                     mark()
                     if (info.phase === 'map') {
-                        setProgress({label: `第 ${info.index}/${info.count} 段：提炼要点…`, percent: 45 + (info.index - 1) / Math.max(1, info.count) * 30})
+                        if (mapStart === 0) mapStart = Date.now()
+                        const completed = info.index - 1
+                        if (completed > 0) chunkMs = (Date.now() - mapStart) / completed
+                        const perChunk = chunkMs ?? settingsRef.current.lastChunkMs ?? 15000
+                        setEta(estimateRemaining(perChunk, completed, info.count, tailEstimate))
+                        setProgress({label: `第 ${info.index}/${info.count} 段：提炼要点…`, percent: 45 + completed / Math.max(1, info.count) * 30})
                     } else if (info.phase === 'merge') {
-                        setProgress({label: `合并提纲 ${info.index}/${info.count}…`, percent: 75 + (info.index - 1) / Math.max(1, info.count) * 10})
+                        if (mergeStart === 0) mergeStart = Date.now()
+                        const completed = info.index - 1
+                        const perMerge = completed > 0 ? (Date.now() - mergeStart) / completed : (chunkMs ?? settingsRef.current.lastChunkMs ?? 15000)
+                        setEta(estimateRemaining(perMerge, completed, info.count, tailEstimate))
+                        setProgress({label: `合并提纲 ${info.index}/${info.count}…`, percent: 75 + completed / Math.max(1, info.count) * 10})
                     } else {
+                        if (finalStart === 0) finalStart = Date.now()
+                        setNoteView('preview')
+                        setEta(null)
                         setProgress({label: '生成最终笔记…', percent: 86})
                     }
                 },
                 onPartial: text => {
                     if (phase === 'final' && mounted.current) {
-                        setDraft(text)
+                        partialRef.current = text
                         mark()
+                        if (partialTimer.current === null) {
+                            partialTimer.current = window.setTimeout(() => {
+                                partialTimer.current = null
+                                if (mounted.current) setDraft(partialRef.current)
+                            }, 120)
+                        }
                     }
                 },
                 onOutline: (index, outline) => {
                     if (mounted.current) setOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
                 }
             })
+            if (partialTimer.current !== null) {
+                window.clearTimeout(partialTimer.current)
+                partialTimer.current = null
+            }
+            if (finalStart > 0) finalMs = Date.now() - finalStart
             if (!mounted.current) return
             setDraft(markdown)
             setDirty(false)
+            setNoteView('preview')
+            setEta(null)
             const stored: StoredNote = {
                 markdown,
                 updatedAt: new Date().toISOString(),
@@ -391,6 +471,13 @@ export default function App({client}: {client: PluginClient}) {
                 title: lecture.title
             }
             await saveNote(client, course.id, lecture.id, stored)
+            if (ocrMsPerSlide !== null || chunkMs !== null || finalMs !== null) {
+                persist({
+                    ...(ocrMsPerSlide !== null ? {lastOcrMsPerSlide: Math.round(ocrMsPerSlide)} : {}),
+                    ...(chunkMs !== null ? {lastChunkMs: Math.round(chunkMs)} : {}),
+                    ...(finalMs !== null ? {lastFinalMs: Math.round(finalMs)} : {})
+                })
+            }
             if (mounted.current) {
                 setNote(stored)
                 setProgress({label: '完成', percent: 100})
@@ -399,9 +486,16 @@ export default function App({client}: {client: PluginClient}) {
             }
         } catch (error) {
             if (!mounted.current) return
-            if (controller.signal.aborted) setProgress(null)
+            if (controller.signal.aborted) {
+                setProgress(null)
+                setEta(null)
+            }
             setGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
         } finally {
+            if (partialTimer.current !== null) {
+                window.clearTimeout(partialTimer.current)
+                partialTimer.current = null
+            }
             if (mounted.current) setGenerating(false)
             abortRef.current = null
         }
@@ -597,11 +691,15 @@ export default function App({client}: {client: PluginClient}) {
                                             {generating && <button onClick={() => abortRef.current?.abort()}>停止</button>}
                                             <button disabled={!draft.trim() || generating} onClick={() => void saveCurrentNote()}>保存</button>
                                             <button disabled={!draft.trim()} onClick={() => void copyNote()}>复制 Markdown</button>
+                                            <span className="view-toggle">
+                                                <button className={noteView === 'preview' ? 'tag active' : 'tag'} onClick={() => setNoteView('preview')}>预览</button>
+                                                <button className={noteView === 'edit' ? 'tag active' : 'tag'} onClick={() => setNoteView('edit')}>编辑</button>
+                                            </span>
                                         </div>
                                         {progress && (
                                             <div className="progress">
                                                 <div className="progress-bar"><div className="progress-fill" style={{width: `${Math.round(progress.percent)}%`}} /></div>
-                                                <p className="hint">{progress.label}（{Math.round(progress.percent)}%）{generating ? ` · 已用 ${elapsed}s` : ''}</p>
+                                                <p className="hint">{progress.label}（{Math.round(progress.percent)}%）{generating ? ` · 已用 ${elapsed}s` : ''}{generating && eta !== null ? ` · 预计还需 ${formatEta(eta)}` : ''}</p>
                                             </div>
                                         )}
                                         {outlines.length > 0 && (
@@ -613,13 +711,21 @@ export default function App({client}: {client: PluginClient}) {
                                         {generateError && <p className="error" role="alert">{generateError}</p>}
                                         {noteMessage && <p className="hint">{noteMessage}</p>}
                                         {note && <p className="hint">上次保存：{note.updatedAt}</p>}
-                                        <textarea className="note-editor" value={draft} spellCheck={false}
-                                            placeholder="点击「生成课堂笔记」：会先识别课件截图文字（OCR）并结合文字稿生成；生成后可在此编辑。"
-                                            onChange={event => {
-                                                setDraft(event.target.value)
-                                                setDirty(true)
-                                                setNoteMessage('')
-                                            }} />
+                                        {noteView === 'preview' ? (
+                                            <div className="markdown-preview">
+                                                {draft.trim()
+                                                    ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, {throwOnError: false}]]}>{draft}</Markdown>
+                                                    : <p className="hint">还没有笔记。点击「生成课堂笔记」后，这里会实时显示排版好的 Markdown。</p>}
+                                            </div>
+                                        ) : (
+                                            <textarea className="note-editor" value={draft} spellCheck={false}
+                                                placeholder="点击「生成课堂笔记」：会先识别课件截图文字（OCR）并结合文字稿生成；生成后可在此编辑。"
+                                                onChange={event => {
+                                                    setDraft(event.target.value)
+                                                    setDirty(true)
+                                                    setNoteMessage('')
+                                                }} />
+                                        )}
                                     </div>
                                 )}
                             </>

@@ -137,3 +137,20 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .probe-steps li.ok b { color: var(--ok); }
 .probe-steps li.bad b { color: var(--bad); }
 .probe-steps li div { margin-top: 4px; color: var(--muted); word-break: break-word; white-space: pre-wrap; }
+
+.view-toggle { margin-left: auto; display: flex; gap: 4px; }
+
+.markdown-preview { flex: 1; min-height: 260px; overflow: auto; padding: 2px 4px; line-height: 1.65; word-break: break-word; }
+.markdown-preview h1 { font-size: 18px; margin: 6px 0 8px; }
+.markdown-preview h2 { font-size: 15px; margin: 14px 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--line); }
+.markdown-preview h3 { font-size: 14px; margin: 10px 0 4px; }
+.markdown-preview p { margin: 6px 0; }
+.markdown-preview ul, .markdown-preview ol { margin: 6px 0; padding-left: 22px; }
+.markdown-preview li { margin: 3px 0; }
+.markdown-preview code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12.5px; }
+.markdown-preview pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; }
+.markdown-preview pre code { border: 0; padding: 0; background: transparent; }
+.markdown-preview table { border-collapse: collapse; margin: 8px 0; }
+.markdown-preview th, .markdown-preview td { border: 1px solid var(--line); padding: 3px 8px; }
+.markdown-preview blockquote { margin: 6px 0; padding: 2px 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.markdown-preview .katex-display { overflow-x: auto; overflow-y: hidden; }

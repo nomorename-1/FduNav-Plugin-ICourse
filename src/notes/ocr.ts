@@ -15,9 +15,40 @@ export interface OcrOptions {
     signal?: AbortSignal
 }
 
-
 function ocrAsset(path: string): string {
     return new URL(path, window.location.href).href
+}
+
+function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
+    return new Promise((resolve, reject) => {
+        const image = new Image()
+        image.onload = () => resolve(image)
+        image.onerror = () => reject(new Error('课件图片解码失败'))
+        image.src = dataUrl
+    })
+}
+
+export function enhanceForOcr(image: HTMLImageElement): HTMLCanvasElement {
+    const scale = Math.min(2, Math.max(1.5, 1600 / Math.max(1, image.naturalWidth)))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d', {willReadFrequently: true})
+    if (!context) return canvas
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const frame = context.getImageData(0, 0, canvas.width, canvas.height)
+    const pixels = frame.data
+    const contrast = 1.35
+    const intercept = 128 * (1 - contrast)
+    for (let index = 0; index < pixels.length; index += 4) {
+        const gray = 0.299 * pixels[index] + 0.587 * pixels[index + 1] + 0.114 * pixels[index + 2]
+        const value = Math.max(0, Math.min(255, gray * contrast + intercept))
+        pixels[index] = value
+        pixels[index + 1] = value
+        pixels[index + 2] = value
+    }
+    context.putImageData(frame, 0, 0)
+    return canvas
 }
 
 export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promise<Record<string, string>> {
@@ -36,9 +67,11 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
             options.onProgress?.({index, count: slides.length, done: false})
             const image = await options.loadImage(slide)
             options.signal?.throwIfAborted()
+            const canvas = enhanceForOcr(await loadImageElement(image))
+            options.signal?.throwIfAborted()
             let recognized
             try {
-                recognized = await worker.recognize(image)
+                recognized = await worker.recognize(canvas)
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 throw new Error(`OCR 识别第 ${slide.order} 页失败：${message}`)
