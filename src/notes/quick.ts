@@ -1,4 +1,4 @@
-export const QUICK_TEXT_LIMIT = 500
+export const QUICK_TEXT_LIMIT = 800
 export const QUICK_MAX_OCR_SLIDES = 30
 export const QUICK_MAX_FRAMES = 20
 

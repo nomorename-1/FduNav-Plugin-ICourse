@@ -173,7 +173,7 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
             {role: 'system', content: EN_REDUCE_SYSTEM},
             {
                 role: 'user',
-                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 4-6 bullets, one short sentence each. Total readable text must be at most 500 characters — fewer is better. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
+                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 6-10 bullets, one short sentence each. Total readable text must be at most 800 characters. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
             }
         ]
     }
@@ -182,7 +182,7 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
             {role: 'system', content: REDUCE_SYSTEM},
             {
                 role: 'user',
-                content: `课程讲次：${title}\n下面是按时间顺序的各段提纲（快速要点模式）。请输出一份**要点清单**（Markdown，最多 2 个小节）：\n- 只保留最重要的 3–6 条要点，每条一句话；\n- 可读文字总数 ≤ 500 字，宁少勿多；\n- 不要写长段落、不要来源标注、不要时间轴、不要自测题；\n- 公式用 LaTeX（$...$）。\n\n---\n${outline}`
+                content: `课程讲次：${title}\n下面是按时间顺序的各段提纲（快速要点模式）。请输出一份**要点清单**（Markdown，最多 2 个小节）：\n- 只保留最重要的要点（4–8 条），每条一句话；\n- 可读文字总数 ≤ 800 字；\n- 不要写长段落、不要来源标注、不要时间轴、不要自测题；\n- 公式用 LaTeX（$...$）。\n\n---\n${outline}`
             }
         ]
     }
@@ -207,8 +207,8 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
 
 export function quickCompressMessages(title: string, note: string, lang: NoteLanguage = 'zh'): PluginLlmMessage[] {
     const instruction = lang === 'en'
-        ? `The note below exceeds 500 readable characters. Compress it into a bullet list of at most 6 bullets within 500 readable characters. Keep only the key points and formulas; drop source labels, timeline and self-test questions. Keep Markdown and LaTeX.`
-        : `下面这份笔记超过了 500 字（可读文字）。请把它压缩成 500 字以内的要点清单：只保留要点与关键公式，去掉来源标注、时间轴与自测题；保持 Markdown 与 LaTeX。`
+        ? `The note below exceeds 800 readable characters. Compress it into a bullet list of at most 8 bullets within 800 readable characters. Keep only the key points and formulas; drop source labels, timeline and self-test questions. Keep Markdown and LaTeX.`
+        : `下面这份笔记超过了 800 字（可读文字）。请把它压缩成 800 字以内的要点清单：只保留要点与关键公式，去掉来源标注、时间轴与自测题；保持 Markdown 与 LaTeX。`
     return [
         {role: 'system', content: lang === 'en' ? EN_REDUCE_SYSTEM : REDUCE_SYSTEM},
         {role: 'user', content: `${lang === 'en' ? 'Lecture: ' : '课程讲次：'}${title}\n${instruction}\n\n---\n${note}`}

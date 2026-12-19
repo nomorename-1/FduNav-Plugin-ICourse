@@ -1058,13 +1058,13 @@ export default function App({client}: {client: PluginClient}) {
                                     <div className="tab-body">
                                         <div className="toolbar">
                                             <button className="primary" disabled={generating} onClick={() => void generate()}>生成课堂笔记</button>
-                                            <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤500 字的要点清单">
+                                            <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤800 字的要点清单">
                                                 <input type="checkbox" checked={settings.quick === true} disabled={generating}
                                                        onChange={event => {
                                                            persist({quick: event.target.checked})
                                                            if (course && lecture) void loadStoredNote(course.id, lecture.id)
                                                        }}/>
-                                                <span>快速要点（≤500字）</span>
+                                                <span>快速要点（≤800字）</span>
                                             </label>
                                             {generating && <button onClick={() => abortRef.current?.abort()}>停止</button>}
                                             <button disabled={!draft.trim() || generating} onClick={() => void saveCurrentNote()}>保存</button>

@@ -281,11 +281,11 @@ describe('quick mode', () => {
         expect(readableLength('## 标题\n- **要点**：$x^2$')).toBeLessThan(20)
         expect(readableLength('a'.repeat(500))).toBe(500)
     })
-    it('quick reduce prompt asks for at most 500 readable characters', () => {
+    it('quick reduce prompt asks for at most 800 readable characters', () => {
         const messages = reduceMessages('讲', '提纲', 'zh', undefined, true)
-        expect(messages[1].content).toContain('500')
+        expect(messages[1].content).toContain('800')
         const en = reduceMessages('Lecture', 'outline', 'en', undefined, true)
-        expect(en[1].content).toContain('500')
+        expect(en[1].content).toContain('800')
     })
     it('quick map prompt is short and simplified', () => {
         const messages = mapMessages(1, 2, '素材', '讲', 'zh', undefined, true)
