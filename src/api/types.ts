@@ -26,6 +26,7 @@ export interface PptSlide {
     seconds?: number
     imageUrl: string
     text?: string
+    label?: string
 }
 
 export interface CourseListPage {

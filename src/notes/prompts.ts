@@ -25,7 +25,7 @@ interface ZhStrategy {
 const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
     '文': {
         map: [
-            '先看【课件第 N 页】的文字，列出核心概念与观点、关键人物/文献/事件、论证逻辑与框架、案例与材料分析、易混概念辨析与可能的考点；文科课程不要套用定理/公式/例题的理科结构，除非素材里确实出现；',
+            '先看【课件第 N 页】或【视频帧 mm:ss】的文字，列出核心概念与观点、关键人物/文献/事件、论证逻辑与框架、案例与材料分析、易混概念辨析与可能的考点；文科课程不要套用定理/公式/例题的理科结构，除非素材里确实出现；',
             '再用同一时段的语音转写补充老师对观点的解释、举例与强调点（如论述角度、答题思路）；'
         ],
         sections: ['本节速览', '核心概念与观点', '论证脉络与逻辑框架', '关键人物·文献·事件', '案例与材料分析', '易混概念辨析', '考点与答题要点', '时间轴要点'],
@@ -33,7 +33,7 @@ const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
     },
     '理': {
         map: [
-            '先看【课件第 N 页】的文字，列出关键概念、定义、定理/结论、公式与符号约定、推导步骤、例题步骤、易错点；',
+            '先看【课件第 N 页】或【视频帧 mm:ss】的文字，列出关键概念、定义、定理/结论、公式与符号约定、推导步骤、例题步骤、易错点；',
             '再用同一时段的语音转写补充课件没讲清的推理、例子与强调点；'
         ],
         sections: ['本节速览', '关键概念与定义', '定理与公式（含推导过程）', '例题与解题步骤', '易错点与考点', '时间轴要点'],
@@ -41,7 +41,7 @@ const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
     },
     '工': {
         map: [
-            '先看【课件第 N 页】的文字，列出关键概念与术语、原理/定理与公式（条件、推导）、方法·流程·设计步骤、计算与设计例题、工程应用实例、易错点；',
+            '先看【课件第 N 页】或【视频帧 mm:ss】的文字，列出关键概念与术语、原理/定理与公式（条件、推导）、方法·流程·设计步骤、计算与设计例题、工程应用实例、易错点；',
             '再用同一时段的语音转写补充思路、例子与强调点；'
         ],
         sections: ['本节速览', '核心概念与术语', '原理·定理与公式（含推导）', '方法·流程·设计步骤', '计算与设计例题', '工程应用与实例', '易错点与考点', '时间轴要点'],
@@ -49,7 +49,7 @@ const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
     },
     '医': {
         map: [
-            '先看【课件第 N 页】的文字，列出核心名词与定义、结构与功能、机制/通路、诊断与鉴别、临床表现与处理、记忆要点、易混点；',
+            '先看【课件第 N 页】或【视频帧 mm:ss】的文字，列出核心名词与定义、结构与功能、机制/通路、诊断与鉴别、临床表现与处理、记忆要点、易混点；',
             '再用同一时段的语音转写补充讲解、例子与强调点；'
         ],
         sections: ['本节速览', '核心名词与定义', '结构与功能（机制）', '诊断与鉴别', '临床表现与处理', '记忆要点', '易混点与考点', '时间轴要点'],
@@ -57,7 +57,7 @@ const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
     },
     '通识': {
         map: [
-            '先看【课件第 N 页】的文字，列出核心概念与要点、重要史实/人物/事件、规则与方法、案例与实务、易错点与考核要点；通识/公共基础课不要套用专业课的定理推导或例题结构；',
+            '先看【课件第 N 页】或【视频帧 mm:ss】的文字，列出核心概念与要点、重要史实/人物/事件、规则与方法、案例与实务、易错点与考核要点；通识/公共基础课不要套用专业课的定理推导或例题结构；',
             '再用同一时段的语音转写补充老师的讲解、例子与强调点；'
         ],
         sections: ['本节速览', '核心概念与要点', '重要史实·人物·事件', '规则·方法·实务', '案例与分析', '易错点与考核要点', '时间轴要点'],
@@ -65,7 +65,7 @@ const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
     },
     '通用': {
         map: [
-            '先看【课件第 N 页】的文字，列出关键概念、要点、例子与值得记的地方；',
+            '先看【课件第 N 页】或【视频帧 mm:ss】的文字，列出关键概念、要点、例子与值得记的地方；',
             '再用语音转写补充解释、例子与强调点；'
         ],
         sections: ['本节速览', '关键概念与定义', '主要内容与要点', '例题/案例与步骤', '易错点与考点', '时间轴要点'],
@@ -75,7 +75,7 @@ const ZH_STRATEGIES: Record<CourseFamily, ZhStrategy> = {
 
 const POLITICS_RULE = '思政课程：按「观点—依据—意义」整理，注意区分易混表述，标注辨析题/材料分析题/论述题可能的考法。'
 
-const MAP_SYSTEM = '你是一名擅长帮大学生整理课堂笔记的助教。你会拿到同一讲次、按时间排列的两路素材：带【课件第 N 页】标记的课件文字（由 PPT 截图 OCR 得到，可能有识别错误），以及带 [mm:ss] 时间戳的课堂语音转写（口语、可能有错字）。只依据素材整理，不编造；素材里没有的内容写「素材未提及」。'
+const MAP_SYSTEM = '你是一名擅长帮大学生整理课堂笔记的助教。你会拿到同一讲次、按时间排列的两路素材：带【课件第 N 页】或【视频帧 mm:ss】标记的视觉素材文字（由 PPT 截图或视频关键帧 OCR 得到，可能有识别错误），以及带 [mm:ss] 时间戳的课堂语音转写（口语、可能有错字）。只依据素材整理，不编造；素材里没有的内容写「素材未提及」。'
 
 const EN_MAP_SYSTEM = 'You are a teaching assistant who writes university lecture notes. The material is from an English-language course: slide text marked 【课件第 N 页】 (OCR of PPT screenshots, may contain OCR errors) and a [mm:ss]-timestamped lecture transcript (spoken English, may contain typos). Write mainly in English, keep the original English terms, definitions and quotations; Chinese is only for short glosses (e.g. 中文释义). Only use the given material; write 「素材未提及」 when something is absent.'
 

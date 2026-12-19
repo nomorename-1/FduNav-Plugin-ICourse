@@ -105,6 +105,10 @@ export function fingerprint(segments: MaterialSegment[]): string {
     return `${segments.length}-${joined.length}-${(hash >>> 0).toString(16)}`
 }
 
+function slideLabel(slide: PptSlide): string {
+    return `【${slide.label ? slide.label : `课件第 ${slide.order} 页`}】`
+}
+
 export function pptMaterial(slides: PptSlide[]): Material | null {
     const segments: MaterialSegment[] = []
     for (const slide of slides) {
@@ -112,7 +116,7 @@ export function pptMaterial(slides: PptSlide[]): Material | null {
         if (!body) continue
         segments.push({
             ...(slide.at ? {at: slide.at} : {}),
-            text: `【课件第 ${slide.order} 页】${body}`
+            text: `${slideLabel(slide)}${body}`
         })
     }
     if (!segments.length) return null
@@ -145,7 +149,7 @@ export function combineMaterial(slides: PptSlide[], ocrText: Record<string, stri
                         ...events[match.index],
                         ...(slide.at ? {at: slide.at} : {}),
                         seconds: slide.seconds ?? clockToSeconds(slide.at),
-                        text: `【课件第 ${slide.order} 页】${body}`
+                        text: `${slideLabel(slide)}${body}`
                     }
                     match.key = slideKey
                 }
@@ -157,7 +161,7 @@ export function combineMaterial(slides: PptSlide[], ocrText: Record<string, stri
             seconds: slide.seconds ?? clockToSeconds(slide.at),
             ...(slide.at ? {at: slide.at} : {}),
             slide: true,
-            text: `【课件第 ${slide.order} 页】${body}`
+            text: `${slideLabel(slide)}${body}`
         })
     }
     for (const segment of cleanTranscript(transcript).segments) {

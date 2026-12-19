@@ -7,13 +7,14 @@ import {generateNotes, type NotePhase} from './notes/generate'
 import {classifyCourse} from './notes/classify'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
+import {captureKeyframes} from './notes/video'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import {estimateRemaining, formatEta} from './notes/eta'
-import {loadNote, loadOcr, loadSettings, saveNote, saveOcr, saveSettings, type Settings, type StoredNote} from './store'
+import {loadNote, loadOcr, loadSettings, loadVideoOcr, normalizeVideoSettings, saveNote, saveOcr, saveSettings, saveVideoOcr, VIDEO_DEFAULTS, type Settings, type StoredNote, type VideoSettings} from './store'
 
 type DetailTab = 'transcript' | 'ppt' | 'note'
 type TopTab = 'browse' | 'probe'
@@ -71,6 +72,8 @@ export default function App({client}: {client: PluginClient}) {
     const [noteView, setNoteView] = useState<'preview' | 'edit'>('preview')
     const [generateError, setGenerateError] = useState('')
     const [openError, setOpenError] = useState('')
+    const [settingsOpen, setSettingsOpen] = useState(false)
+    const [videoDraft, setVideoDraft] = useState<VideoSettings>(VIDEO_DEFAULTS)
     const abortRef = useRef<AbortController | null>(null)
     const partialRef = useRef('')
     const partialTimer = useRef<number | null>(null)
@@ -353,6 +356,82 @@ export default function App({client}: {client: PluginClient}) {
                 }
             }
 
+            const videoSettings = normalizeVideoSettings(settingsRef.current.video)
+            let videoSlides: PptSlide[] | null = null
+            let videoNote = ''
+            if (videoSettings.enabled && typeof client.media?.open === 'function') {
+                try {
+                    let info = subInfo
+                    if (!info) {
+                        info = await api.subInfo(course.id, lecture.id)
+                        if (mounted.current) setSubInfo(info)
+                    }
+                    const videoUrl = info.videoUrl
+                    if (!videoUrl) throw new Error('该讲次没有可用的视频地址')
+                    const cached = await loadVideoOcr(client, course.id, lecture.id, videoUrl)
+                    if (cached && Object.keys(cached).length > 0) {
+                        videoSlides = Object.entries(cached).map(([key, text], index) => {
+                            const seconds = Number(key)
+                            return {
+                                order: index + 1, seconds, at: clock(seconds), imageUrl: 'video:' + key,
+                                text, label: `视频帧 ${clock(seconds)}`
+                            }
+                        })
+                        videoNote = ''
+                    } else {
+                        if (mounted.current) setProgress({label: '打开视频…', percent: 3})
+                        const opened = await client.media.open({url: videoUrl, auth: 'fudan-uis'})
+                        if (mounted.current) setProgress({label: '取关键帧…', percent: 4})
+                        const captureStart = Date.now()
+                        const frames = await captureKeyframes(opened.src, {
+                            intervalSec: videoSettings.intervalSec,
+                            width: videoSettings.width,
+                            maxFrames: videoSettings.maxFrames,
+                            signal: controller.signal,
+                            onProgress: info2 => {
+                                if (!mounted.current) return
+                                mark()
+                                const done = Math.max(0, info2.index - 1)
+                                if (done > 0) setEta(estimateRemaining((Date.now() - captureStart) / done, done, info2.count))
+                                setProgress({label: `取关键帧 ${info2.index}/${info2.count}…`, percent: 4 + done / Math.max(1, info2.count) * 16})
+                            }
+                        })
+                        if (!frames.length) throw new Error('没有取到关键帧')
+                        const pseudo: PptSlide[] = frames.map((frame, index) => ({
+                            order: index + 1, seconds: frame.seconds, at: clock(frame.seconds), imageUrl: frame.dataUrl,
+                            label: `视频帧 ${clock(frame.seconds)}`
+                        }))
+                        const texts: Record<string, string> = {}
+                        const ocrStart = Date.now()
+                        await ocrSlides(pseudo, {
+                            signal: controller.signal,
+                            loadImage: async slide => slide.imageUrl,
+                            onProgress: info3 => {
+                                if (!mounted.current) return
+                                mark()
+                                const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
+                                if (done > 0) setEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
+                                setProgress({label: `识别关键帧文字 ${Math.min(pseudo.length, info3.index)}/${pseudo.length}…`, percent: 20 + done / Math.max(1, pseudo.length) * 25})
+                            },
+                            onSlideText: (slide, text) => {
+                                texts[String(slide.seconds ?? 0)] = text
+                            }
+                        })
+                        await saveVideoOcr(client, course.id, lecture.id, videoUrl, texts)
+                        videoSlides = pseudo.map(slide => ({...slide, text: texts[String(slide.seconds ?? 0)] ?? ''}))
+                    }
+                } catch (error) {
+                    if (controller.signal.aborted) throw error
+                    videoSlides = null
+                    videoNote = `视频抽帧失败，已回退课件截图：${explainError(error)}`
+                }
+            }
+            let ocrMsPerSlide: number | null = null
+            let skippedSlides = 0
+            let material: ReturnType<typeof combineMaterial> = null
+            if (videoSlides) {
+                material = combineMaterial(videoSlides, {}, transcriptList)
+            } else {
             let ocrTexts = ocrText
             let ocrDone = ocrComplete
             if (slideList.length > 0 && Object.keys(ocrTexts).length === 0) {
@@ -371,8 +450,6 @@ export default function App({client}: {client: PluginClient}) {
                 }
             }
             const hasSlideText = slideList.some(slide => (slide.text ?? '').trim().length > 0)
-            let ocrMsPerSlide: number | null = null
-            let skippedSlides = 0
             if (slideList.length > 0 && !hasSlideText && !ocrDone) {
                 const chosen = sampleSlides(slideList, MAX_OCR_SLIDES)
                 const pending = chosen.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
@@ -429,7 +506,8 @@ export default function App({client}: {client: PluginClient}) {
                 void saveOcr(client, course.id, lecture.id, byOrder).catch(() => undefined)
             }
 
-            const material = combineMaterial(slideList, ocrTexts, transcriptList)
+            material = combineMaterial(slideList, ocrTexts, transcriptList)
+            }
             if (!material) throw new Error('这一讲没有可用的课件文字或文字稿素材，无法生成笔记')
             let chunkMs: number | null = null
             let finalMs: number | null = null
@@ -512,9 +590,11 @@ export default function App({client}: {client: PluginClient}) {
             if (mounted.current) {
                 setNote(stored)
                 setProgress({label: '完成', percent: 100})
-                const label = material.source === 'mixed' ? '课件文字 + 文字稿' : material.source === 'ppt' ? '课件文字' : '文字稿'
+                const visual = videoSlides ? '视频关键帧' : '课件文字'
+                const label = material.source === 'mixed' ? `${visual} + 文字稿` : material.source === 'ppt' ? visual : '文字稿'
                 const strategyNote = classification.college ? `${classification.family}·${classification.college}` : `${classification.family}类`
-                setNoteMessage(`已用${label}生成并保存（分类：${strategyNote}）${skippedSlides > 0 ? `（跳过 ${skippedSlides} 页读取失败的课件）` : ''}`)
+                const extra = [skippedSlides > 0 ? `跳过 ${skippedSlides} 页读取失败的课件` : '', videoNote].filter(Boolean).join('；')
+                setNoteMessage(`已用${label}生成并保存（分类：${strategyNote}）${extra ? `（${extra}）` : ''}`)
             }
         } catch (error) {
             if (!mounted.current) return
@@ -600,8 +680,53 @@ export default function App({client}: {client: PluginClient}) {
                 <nav className="tabs">
                     <button className={topTab === 'browse' ? 'tab active' : 'tab'} onClick={() => setTopTab('browse')}>课程</button>
                     <button className={topTab === 'probe' ? 'tab active' : 'tab'} onClick={() => setTopTab('probe')}>诊断</button>
+                    <button className="tab" onClick={() => {
+                        setVideoDraft(normalizeVideoSettings(settingsRef.current.video))
+                        setSettingsOpen(true)
+                    }}>高级设置</button>
                 </nav>
             </header>
+            {settingsOpen && (
+                <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
+                    <div className="modal" role="dialog" aria-modal="true" aria-label="高级设置" onClick={event => event.stopPropagation()}>
+                        <h2>高级设置</h2>
+                        <label className="setting-row">
+                            <input type="checkbox" checked={videoDraft.enabled}
+                                   disabled={typeof client.media?.open !== 'function'}
+                                   onChange={event => setVideoDraft(prev => ({...prev, enabled: event.target.checked}))}/>
+                            <span>视频抽帧模式（实验）{typeof client.media?.open === 'function' ? '' : ' · 当前宿主未提供媒体访问能力'}</span>
+                        </label>
+                        <label className="setting-row">
+                            <span>采样间隔（秒）</span>
+                            <select value={videoDraft.intervalSec} disabled={!videoDraft.enabled}
+                                    onChange={event => setVideoDraft(prev => ({...prev, intervalSec: Number(event.target.value)}))}>
+                                {[10, 20, 30, 60].map(value => <option key={value} value={value}>{value}</option>)}
+                            </select>
+                        </label>
+                        <label className="setting-row">
+                            <span>帧宽</span>
+                            <select value={videoDraft.width} disabled={!videoDraft.enabled}
+                                    onChange={event => setVideoDraft(prev => ({...prev, width: Number(event.target.value)}))}>
+                                {[1280, 960, 640].map(value => <option key={value} value={value}>{value}</option>)}
+                            </select>
+                        </label>
+                        <label className="setting-row">
+                            <span>最大帧数</span>
+                            <input type="number" min={10} max={400} value={videoDraft.maxFrames} disabled={!videoDraft.enabled}
+                                   onChange={event => setVideoDraft(prev => ({...prev, maxFrames: Number(event.target.value)}))}/>
+                        </label>
+                        <p className="hint">开启后用视频关键帧替代平台课件截图 OCR；失败会自动回退课件截图。</p>
+                        <div className="modal-actions">
+                            <button className="primary" onClick={() => {
+                                persist({video: normalizeVideoSettings(videoDraft)})
+                                setSettingsOpen(false)
+                            }}>保存</button>
+                            <button onClick={() => setVideoDraft(VIDEO_DEFAULTS)}>恢复默认</button>
+                            <button onClick={() => setSettingsOpen(false)}>取消</button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {topTab === 'probe' ? <ProbePanel client={client} /> : (
                 <div className="columns">
