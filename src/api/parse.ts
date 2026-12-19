@@ -1,4 +1,4 @@
-import type {CourseDetail, CourseListPage, IcourseCourse, IcourseLecture, PptSlide, SubInfo, TranscriptSegment} from './types'
+import type {CourseDetail, CourseListPage, IcourseCourse, IcourseLecture, PptSlide, SubInfo, SubVideo, TranscriptSegment} from './types'
 
 type Rec = Record<string, unknown>
 
@@ -133,10 +133,53 @@ export function parseCourseDetail(value: unknown): CourseDetail {
     }
 }
 
+function numeric(value: unknown): number | undefined {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
+
 export function parseSubInfo(value: unknown): SubInfo {
     if (!isRec(value)) throw new Error('iCourse 讲次信息格式无法识别')
-    if (codeOk(value.code)) return {open: true}
-    return {open: false, reason: text(value.msg) || `iCourse 返回 ${text(value.code)}`}
+    if (!codeOk(value.code)) return {open: false, reason: text(value.msg) || `iCourse 返回 ${text(value.code)}`}
+    const data = isRec(value.data) ? value.data : undefined
+    if (!data) return {open: true}
+    const playurl = isRec(data.playurl) ? data.playurl : undefined
+    let videoUrl: string | undefined
+    if (playurl) {
+        for (const key of Object.keys(playurl)) {
+            if (key === 'now') continue
+            const candidate = text(playurl[key])
+            if (looksLikeUrl(candidate)) {
+                videoUrl = candidate
+                break
+            }
+        }
+    }
+    const videos: SubVideo[] = []
+    if (isRec(data.video_list)) {
+        for (const item of Object.values(data.video_list)) {
+            if (!isRec(item)) continue
+            const url = text(item.preview_url ?? item.temp_preivew_url)
+            if (!looksLikeUrl(url)) continue
+            const video: SubVideo = {url}
+            const type = text(item.type)
+            if (type) video.type = type
+            const seconds = numeric(item.duration)
+            if (seconds !== undefined) video.duration = seconds
+            const thumb = text(item.thumb)
+            if (looksLikeUrl(thumb)) video.thumb = thumb
+            videos.push(video)
+        }
+    }
+    const duration = numeric(data.duration)
+    const isM3u8 = data.is_m3u8 === 'yes' || data.is_m3u8 === true
+    return {
+        open: !!videoUrl || videos.length > 0 || duration !== undefined,
+        ...(duration !== undefined ? {duration} : {}),
+        ...(videoUrl ? {videoUrl} : {}),
+        ...(videos.length ? {videos} : {}),
+        ...(isM3u8 ? {isM3u8} : {})
+    }
 }
 
 export function parseTranscript(value: unknown): TranscriptSegment[] {

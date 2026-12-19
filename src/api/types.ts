@@ -41,7 +41,18 @@ export interface CourseDetail {
     lectures: IcourseLecture[]
 }
 
+export interface SubVideo {
+    url: string
+    type?: string
+    duration?: number
+    thumb?: string
+}
+
 export interface SubInfo {
     open: boolean
     reason?: string
+    duration?: number
+    videoUrl?: string
+    videos?: SubVideo[]
+    isM3u8?: boolean
 }

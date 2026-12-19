@@ -1,7 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
 import type {PluginClient} from '@fdunav/sdk'
 import {createIcourseApi, explainError, findTerms, ICOURSE_ORIGIN, livingroomUrl, type TermInfo} from './api/icourse'
-import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, TranscriptSegment} from './api/types'
+import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, SubInfo, TranscriptSegment} from './api/types'
 import {runProbe, type ProbeStep} from './api/probe'
 import {generateNotes, type NotePhase} from './notes/generate'
 import {classifyCourse} from './notes/classify'
@@ -46,6 +46,7 @@ export default function App({client}: {client: PluginClient}) {
     const [detailBusy, setDetailBusy] = useState(false)
     const [detailError, setDetailError] = useState('')
     const [lecture, setLecture] = useState<IcourseLecture | null>(null)
+    const [subInfo, setSubInfo] = useState<SubInfo | null>(null)
     const [detailTab, setDetailTab] = useState<DetailTab>('transcript')
     const [transcript, setTranscript] = useState<TranscriptSegment[] | null>(null)
     const [transcriptBusy, setTranscriptBusy] = useState(false)
@@ -216,6 +217,7 @@ export default function App({client}: {client: PluginClient}) {
         abortRef.current?.abort()
         abortRef.current = null
         setLecture(target)
+        setSubInfo(null)
         setDetailTab('transcript')
         setTranscript(null)
         setTranscriptError('')
@@ -238,7 +240,12 @@ export default function App({client}: {client: PluginClient}) {
         setOpenError('')
         persist({lastLectureId: target.id})
         void loadTranscript(target.id)
-        if (course) void loadStoredNote(course.id, target.id)
+        if (course) {
+            void loadStoredNote(course.id, target.id)
+            void api.subInfo(course.id, target.id).then(info => {
+                if (mounted.current) setSubInfo(info)
+            }).catch(() => undefined)
+        }
     }
 
     async function loadTranscript(id: string) {
@@ -653,7 +660,7 @@ export default function App({client}: {client: PluginClient}) {
                                 <div className="detail-head">
                                     <div>
                                         <h2>{lecture.title}</h2>
-                                        <small>{[course?.title, lecture.date, lecture.lecturer].filter(Boolean).join(' · ')}</small>
+                                        <small>{[course?.title, lecture.date, lecture.lecturer, subInfo?.duration ? `视频 ${clock(subInfo.duration)}` : null].filter(Boolean).join(' · ')}</small>
                                     </div>
                                     <button onClick={() => void openOriginal()}>打开 iCourse 原页</button>
                                 </div>

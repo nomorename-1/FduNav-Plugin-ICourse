@@ -65,6 +65,39 @@ describe('parseSubInfo', () => {
         expect(parseSubInfo({code: 0})).toEqual({open: true})
         expect(parseSubInfo({code: 1, msg: '视频未到开放时间'})).toEqual({open: false, reason: '视频未到开放时间'})
     })
+
+    it('keeps duration, video urls and the video list from get-sub-info data', () => {
+        const urlA = 'https://icourse.fudan.edu.cn/play/1/defaultnew/a_1920_1080.mp4'
+        const urlB = 'https://icourse.fudan.edu.cn/play/1/defaultnew/b_1920_1080.mp4'
+        const info = parseSubInfo({
+            code: 0,
+            msg: 'success',
+            data: {
+                duration: '9745',
+                is_m3u8: 'no',
+                playurl: {0: urlA, 4: urlB, now: 1797679227},
+                video_list: {
+                    0: {type: '3', duration: '9745', preview_url: urlA, thumb: 'https://icourse.fudan.edu.cn/play/1/defaultnew/Pic/a_0.jpg'},
+                    1: {type: '4', duration: '9744', preview_url: urlB},
+                    now: 1797679227
+                }
+            }
+        })
+        expect(info.open).toBe(true)
+        expect(info.duration).toBe(9745)
+        expect(info.videoUrl).toBe(urlA)
+        expect(info.videos).toHaveLength(2)
+        expect(info.videos?.[0]).toEqual({url: urlA, type: '3', duration: 9745, thumb: 'https://icourse.fudan.edu.cn/play/1/defaultnew/Pic/a_0.jpg'})
+        expect(info.videos?.[1]).toEqual({url: urlB, type: '4', duration: 9744})
+        expect(info.isM3u8).toBeUndefined()
+    })
+
+    it('marks a response without playable urls as closed', () => {
+        const info = parseSubInfo({code: 0, msg: 'success', data: {can_watch: true, duration: null, playurl: {0: '', now: 1}, sub_title: '示例章'}})
+        expect(info.open).toBe(false)
+        expect(info.duration).toBeUndefined()
+        expect(info.videoUrl).toBeUndefined()
+    })
 })
 
 describe('parseTranscript', () => {
