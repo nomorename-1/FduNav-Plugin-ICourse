@@ -215,6 +215,11 @@ describe('detectNoteLanguage', () => {
         expect(detectNoteLanguage([{text: '【课件第 1 页】The healing power of nature'}])).toBe('en')
         expect(detectNoteLanguage([])).toBe('zh')
     })
+
+    it('ignores LaTeX math so blackboard math lectures stay Chinese', () => {
+        const math = '左上黑板： \\[ \\begin{aligned} &|y_n(x)-y_0(x)| = |\\int_{x_0}^{x} f(t,y_n(t))dt| \\end{aligned} \\] 由压缩映射原理可得'
+        expect(detectNoteLanguage([{text: math}])).toBe('zh')
+    })
 })
 
 describe('English lecture prompts', () => {

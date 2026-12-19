@@ -3,11 +3,20 @@ import type {CourseClassification, CourseFamily} from './classify'
 
 export type NoteLanguage = 'zh' | 'en'
 
+function stripMath(text: string): string {
+    return text
+        .replace(/\$\$[\s\S]*?\$\$/g, ' ')
+        .replace(/\$[^$\n]*\$/g, ' ')
+        .replace(/\\\([\s\S]*?\\\)/g, ' ')
+        .replace(/\\\[[\s\S]*?\\\]/g, ' ')
+        .replace(/\\[a-zA-Z]+/g, ' ')
+}
+
 export function detectNoteLanguage(segments: {text: string}[]): NoteLanguage {
     let latin = 0
     let cjk = 0
     for (const segment of segments) {
-        for (const ch of segment.text) {
+        for (const ch of stripMath(segment.text)) {
             const code = ch.codePointAt(0) ?? 0
             if (code >= 0x4e00 && code <= 0x9fff) cjk++
             else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin++
