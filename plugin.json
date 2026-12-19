@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "org.fdunav.icourse-notes",
   "name": "iCourse 课堂笔记",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "在 FduNav 中浏览复旦 iCourse 课程与讲次，OCR 课件截图并结合文字稿生成 Markdown 课堂笔记。",
   "permissions": [
     "llmGenerate"

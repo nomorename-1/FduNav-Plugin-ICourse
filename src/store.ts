@@ -7,12 +7,13 @@ export interface VideoSettings {
     enabled: boolean
     mode: VideoMode
     scope: VisionScope
+    relevance: number
     intervalSec: number
     width: number
     maxFrames: number
 }
 
-export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, mode: 'auto', scope: 'board', intervalSec: 20, width: 1280, maxFrames: 60}
+export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, mode: 'auto', scope: 'board', relevance: 0.15, intervalSec: 20, width: 1280, maxFrames: 60}
 
 export function normalizeVideoSettings(value: unknown): VideoSettings {
     const raw = (value && typeof value === 'object' ? value : {}) as Partial<VideoSettings> & {vision?: boolean}
@@ -26,6 +27,8 @@ export function normalizeVideoSettings(value: unknown): VideoSettings {
         enabled: raw.enabled === true,
         mode,
         scope: raw.scope === 'board' || raw.scope === 'full' ? raw.scope : VIDEO_DEFAULTS.scope,
+        relevance: typeof raw.relevance === 'number' && Number.isFinite(raw.relevance) && raw.relevance >= 0 && raw.relevance <= 1
+            ? Math.round(raw.relevance * 100) / 100 : VIDEO_DEFAULTS.relevance,
         intervalSec: Number.isFinite(interval) && interval >= 5 && interval <= 120 ? Math.round(interval) : VIDEO_DEFAULTS.intervalSec,
         width: width === 640 || width === 960 || width === 1280 ? width : VIDEO_DEFAULTS.width,
         maxFrames: Number.isFinite(maxFrames) && maxFrames >= 10 && maxFrames <= 400 ? Math.round(maxFrames) : VIDEO_DEFAULTS.maxFrames

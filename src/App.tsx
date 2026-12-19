@@ -6,6 +6,7 @@ import {runProbe, type ProbeStep} from './api/probe'
 import {generateNotes, type NotePhase} from './notes/generate'
 import {classifyCourse} from './notes/classify'
 import {readableRatio, usefulCharCount} from './notes/readability'
+import {aggregateRelevance, RELEVANCE_THRESHOLD} from './notes/relevance'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
 import {captureKeyframes, cropBoardFrame} from './notes/video'
@@ -428,6 +429,13 @@ export default function App({client}: {client: PluginClient}) {
             let ocrMsPerSlide: number | null = null
             let skippedSlides = 0
             let material: ReturnType<typeof combineMaterial> = null
+            let slideOcrRejected = false
+            const transcriptText = transcriptList.map(segment => segment.text).join(' ')
+            const slideOcrAcceptable = (texts: string[]): boolean => {
+                if (!texts.length) return false
+                const threshold = settingsRef.current.video?.relevance ?? RELEVANCE_THRESHOLD
+                return readableRatio(texts) >= 0.5 && aggregateRelevance(texts, transcriptText) >= threshold
+            }
             const prepareSlideOcr = async (): Promise<Record<string, string>> => {
                 if (slideOcrCache) return slideOcrCache
                 let ocrTexts = ocrText
@@ -456,11 +464,9 @@ export default function App({client}: {client: PluginClient}) {
                     const sampled = chosen.length < slideList.length
                     const sampleNote = sampled ? ` · 已从 ${slideList.length} 页均匀抽样` : ''
                     const localOcr: Record<string, string> = {...ocrTexts}
-                    if (pending.length > 0) {
-                        ensureTask('recognize')
-                        const ocrStart = Date.now()
-                        setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
-                        await ocrSlides(pending, {
+                    let ocrStart = Date.now()
+                    const runBatch = async (batch: PptSlide[], doneBefore: number) => {
+                        await ocrSlides(batch, {
                             signal: controller.signal,
                             loadImage: async slide => {
                                 const cached = slideImages[slide.imageUrl]
@@ -476,9 +482,9 @@ export default function App({client}: {client: PluginClient}) {
                             onProgress: info => {
                                 if (!mounted.current) return
                                 mark()
-                                const done = offset + (info.done ? info.index : Math.max(0, info.index - 1))
-                                reportTask(done / Math.max(1, total) * 100, `OCR · ${Math.min(total, offset + info.index)}/${total} 页${sampleNote}`)
-                                const fresh = info.done ? info.index : Math.max(0, info.index - 1)
+                                const fresh = doneBefore + (info.done ? info.index : Math.max(0, info.index - 1))
+                                const done = offset + fresh
+                                reportTask(done / Math.max(1, total) * 100, `OCR · ${Math.min(total, offset + doneBefore + info.index)}/${total} 页${sampleNote}`)
                                 if (fresh > 0) {
                                     ocrMsPerSlide = (Date.now() - ocrStart) / fresh
                                     setEta(estimateRemaining(ocrMsPerSlide, done, total))
@@ -494,15 +500,35 @@ export default function App({client}: {client: PluginClient}) {
                             }
                         })
                     }
-                    await settleTask()
-                    ocrTexts = localOcr
-                    if (mounted.current) setOcrComplete(true)
-                    const byOrder: Record<string, string> = {}
-                    for (const slide of chosen) {
-                        const value = ocrTexts[slide.imageUrl]
-                        if (typeof value === 'string') byOrder[String(slide.order)] = value
+                    if (pending.length > 0) {
+                        ensureTask('recognize')
+                        ocrStart = Date.now()
+                        setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
+                        const earlySample = 10
+                        let processed = 0
+                        if (pending.length > earlySample && videoCapable && videoSettings.mode === 'auto') {
+                            await runBatch(pending.slice(0, earlySample), 0)
+                            processed = earlySample
+                            const sampleTexts = chosen.slice(0, Math.min(chosen.length, offset + earlySample)).map(slide => localOcr[slide.imageUrl] ?? '')
+                            if (!slideOcrAcceptable(sampleTexts)) slideOcrRejected = true
+                        }
+                        if (!slideOcrRejected) {
+                            await runBatch(pending.slice(processed), processed)
+                        }
                     }
-                    void saveOcr(client, course.id, lecture.id, byOrder).catch(() => undefined)
+                    if (!slideOcrRejected) {
+                        await settleTask()
+                        ocrTexts = localOcr
+                        if (mounted.current) setOcrComplete(true)
+                        const byOrder: Record<string, string> = {}
+                        for (const slide of chosen) {
+                            const value = ocrTexts[slide.imageUrl]
+                            if (typeof value === 'string') byOrder[String(slide.order)] = value
+                        }
+                        void saveOcr(client, course.id, lecture.id, byOrder).catch(() => undefined)
+                    } else {
+                        ocrTexts = localOcr
+                    }
                 }
                 slideOcrCache = ocrTexts
                 return ocrTexts
@@ -511,7 +537,7 @@ export default function App({client}: {client: PluginClient}) {
             if (videoCapable && videoSettings.mode === 'auto' && slideList.length > 0) {
                 enterTask('recognize')
                 const previewOcr = await prepareSlideOcr()
-                autoSkipVideo = readableRatio(slideList.map(slide => previewOcr[slide.imageUrl] ?? slide.text ?? '')) >= 0.5
+                autoSkipVideo = !slideOcrRejected && slideOcrAcceptable(slideList.map(slide => previewOcr[slide.imageUrl] ?? slide.text ?? ''))
             }
             if (!videoCapable) enterTask('recognize')
             let videoSlides: PptSlide[] | null = null
@@ -868,6 +894,12 @@ export default function App({client}: {client: PluginClient}) {
                                 <option value="board">黑板裁剪（上 70%）</option>
                                 <option value="full">整帧</option>
                             </select>
+                        </label>
+                        <label className="setting-row">
+                            <span>相关度阈值</span>
+                            <input type="number" min={0} max={1} step={0.01} value={videoDraft.relevance} disabled={!videoDraft.enabled || videoDraft.mode !== 'auto'}
+                                   onChange={event => setVideoDraft(prev => ({...prev, relevance: Number(event.target.value)}))}/>
+                            <span className="hint">课件 OCR 与文字稿的术语重合率低于此值即判不符，自动改走视觉</span>
                         </label>
                         <label className="setting-row">
                             <span>采样间隔（秒）</span>

@@ -4,6 +4,7 @@ import {normalizeVideoSettings, VIDEO_DEFAULTS} from '../src/store'
 import {combineMaterial} from '../src/notes/material'
 import {buildVisionMessages} from '../src/notes/vision'
 import {isReadableText, readableRatio, usefulCharCount} from '../src/notes/readability'
+import {aggregateRelevance, relevanceScore, relevanceTerms} from '../src/notes/relevance'
 
 describe('sampleTimes', () => {
     it('samples from half a step and caps at maxFrames', () => {
@@ -21,7 +22,9 @@ describe('normalizeVideoSettings', () => {
     it('keeps valid values and falls back to defaults for invalid ones', () => {
         expect(normalizeVideoSettings(undefined)).toEqual(VIDEO_DEFAULTS)
         expect(normalizeVideoSettings({enabled: true, mode: 'vision', scope: 'full', intervalSec: 30, width: 960, maxFrames: 50}))
-            .toEqual({enabled: true, mode: 'vision', scope: 'full', intervalSec: 30, width: 960, maxFrames: 50})
+            .toEqual({enabled: true, mode: 'vision', scope: 'full', relevance: 0.15, intervalSec: 30, width: 960, maxFrames: 50})
+        expect(normalizeVideoSettings({relevance: 0.05}).relevance).toBe(0.05)
+        expect(normalizeVideoSettings({relevance: 2}).relevance).toBe(0.15)
         expect(normalizeVideoSettings({enabled: 'yes', mode: 'bogus', scope: 'x', intervalSec: 1, width: 111, maxFrames: 9999}))
             .toEqual(VIDEO_DEFAULTS)
     })
@@ -65,5 +68,26 @@ describe('vision messages', () => {
             expect(content[0]).toEqual({type: 'text', text: '第 1 帧'})
             expect(content[1]).toEqual({type: 'image_url', image_url: {url: 'data:image/jpeg;base64,AAAA'}})
         }
+    })
+})
+describe('relevance', () => {
+    it('extracts CJK bigrams and latin words', () => {
+        const terms = relevanceTerms('佛学思想 Hello world 123')
+        expect(terms.has('佛学')).toBe(true)
+        expect(terms.has('思想')).toBe(true)
+        expect(terms.has('hello')).toBe(true)
+        expect(terms.has('123')).toBe(false)
+    })
+
+    it('scores shared terms against the transcript', () => {
+        const transcript = relevanceTerms('今天讲佛学思想中国化与中华传统文化')
+        expect(relevanceScore('佛学思想中国化', transcript)).toBeGreaterThan(0.5)
+        expect(relevanceScore('本科课程评教提醒 教室分布 录制操作演示', transcript)).toBe(0)
+    })
+
+    it('aggregates per-text relevance and returns 0 for empty input', () => {
+        const transcript = '佛学思想中国化与中华传统文化'
+        expect(aggregateRelevance([], transcript)).toBe(0)
+        expect(aggregateRelevance(['佛学思想中国化'], transcript)).toBeGreaterThan(0.4)
     })
 })
