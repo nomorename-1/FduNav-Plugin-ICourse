@@ -9,8 +9,8 @@ import {readableRatio, usefulCharCount} from './notes/readability'
 import {aggregateRelevance, RELEVANCE_THRESHOLD} from './notes/relevance'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
-import {captureKeyframes, cropBoardFrame} from './notes/video'
-import {readFrameWithVision} from './notes/vision'
+import {captureKeyframes, cropBoardFrame, type BoardRegion} from './notes/video'
+import {detectBoardRegion, readFrameWithVision} from './notes/vision'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -591,6 +591,11 @@ export default function App({client}: {client: PluginClient}) {
                         const texts: Record<string, string> = {}
                         const sendVision = async (list: PptSlide[], prefix: string, base: number, span: number) => {
                             const visionStart = Date.now()
+                            let boardRegion: BoardRegion | null = null
+                            if (videoSettings.scope === 'board') {
+                                if (mounted.current) reportTask(base, '框选黑板范围…')
+                                boardRegion = await detectBoardRegion(client, list[0].imageUrl, controller.signal).catch(() => null)
+                            }
                             let nextIndex = 0
                             let finished = 0
                             const worker = async () => {
@@ -601,7 +606,7 @@ export default function App({client}: {client: PluginClient}) {
                                     const slide = list[index]
                                     const seconds = slide.seconds ?? 0
                                     const context = `第 ${index + 1}/${list.length} 帧（时间 ${clock(seconds)}）。请转写画面中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
-                                    const input = videoSettings.scope === 'board' ? await cropBoardFrame(slide.imageUrl) : slide.imageUrl
+                                    const input = videoSettings.scope === 'board' ? await cropBoardFrame(slide.imageUrl, boardRegion) : slide.imageUrl
                                     const text = await readFrameWithVision(client, input, context, controller.signal)
                                     texts[String(seconds)] = text
                                     finished++
@@ -702,11 +707,12 @@ export default function App({client}: {client: PluginClient}) {
                         ensureTask('draft')
                         chunkCount = info.count
                         if (mapStart === 0) mapStart = Date.now()
-                        const completed = info.index - 1
-                        if (completed > 0) chunkMs = (Date.now() - mapStart) / completed
+                        const completed = info.index
+                        const measured = (Date.now() - mapStart) / Math.max(1, completed)
+                        if (measured > 50) chunkMs = measured
                         const perChunk = chunkMs ?? settingsRef.current.lastChunkMs ?? 15000
                         setEta(estimateRemaining(perChunk, completed, info.count, tailEstimate))
-                        reportTask(completed / Math.max(1, info.count) * 100, `第 ${info.index}/${info.count} 段`)
+                        reportTask(completed / Math.max(1, info.count) * 100, `第 ${completed}/${info.count} 段`)
                     } else if (info.phase === 'merge') {
                         ensureTask('merge')
                         if (mergeStart === 0) mergeStart = Date.now()
@@ -891,7 +897,7 @@ export default function App({client}: {client: PluginClient}) {
                             <span>视觉范围</span>
                             <select className="wide" value={videoDraft.scope} disabled={!videoDraft.enabled || videoDraft.mode === 'ocr'}
                                     onChange={event => setVideoDraft(prev => ({...prev, scope: event.target.value as VideoSettings['scope']}))}>
-                                <option value="board">黑板裁剪（上 70%）</option>
+                                <option value="board">黑板自动框选（视觉定界，失败回退上 70%）</option>
                                 <option value="full">整帧</option>
                             </select>
                         </label>

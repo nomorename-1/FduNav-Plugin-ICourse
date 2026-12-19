@@ -15,20 +15,43 @@ export interface CaptureOptions {
 
 export const BOARD_CROP_RATIO = 0.7
 
-export async function cropBoardFrame(dataUrl: string): Promise<string> {
+export interface BoardRegion {
+    x: number
+    y: number
+    width: number
+    height: number
+}
+
+export async function cropBoardFrame(dataUrl: string, region?: BoardRegion | null): Promise<string> {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
         const img = new Image()
         img.onload = () => resolve(img)
         img.onerror = () => reject(new Error('帧图片解码失败'))
         img.src = dataUrl
     })
-    const height = Math.max(1, Math.round(image.naturalHeight * BOARD_CROP_RATIO))
+    const naturalWidth = image.naturalWidth
+    const naturalHeight = image.naturalHeight
+    let sx = 0
+    let sy = 0
+    let sw = naturalWidth
+    let sh = Math.max(1, Math.round(naturalHeight * BOARD_CROP_RATIO))
+    if (region) {
+        const pad = 0.02
+        const left = Math.max(0, region.x - pad)
+        const top = Math.max(0, region.y - pad)
+        const right = Math.min(1, region.x + region.width + pad)
+        const bottom = Math.min(1, region.y + region.height + pad)
+        sx = Math.round(left * naturalWidth)
+        sy = Math.round(top * naturalHeight)
+        sw = Math.max(1, Math.round((right - left) * naturalWidth))
+        sh = Math.max(1, Math.round((bottom - top) * naturalHeight))
+    }
     const canvas = document.createElement('canvas')
-    canvas.width = image.naturalWidth
-    canvas.height = height
+    canvas.width = sw
+    canvas.height = sh
     const context = canvas.getContext('2d')
     if (!context) return dataUrl
-    context.drawImage(image, 0, 0, image.naturalWidth, height, 0, 0, canvas.width, canvas.height)
+    context.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh)
     return canvas.toDataURL('image/jpeg', 0.85)
 }
 

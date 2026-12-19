@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 import {sampleTimes} from '../src/notes/video'
 import {normalizeVideoSettings, VIDEO_DEFAULTS} from '../src/store'
 import {combineMaterial} from '../src/notes/material'
-import {buildVisionMessages} from '../src/notes/vision'
+import {buildVisionMessages, parseBoardRegion} from '../src/notes/vision'
 import {isReadableText, readableRatio, usefulCharCount} from '../src/notes/readability'
 import {aggregateRelevance, relevanceScore, relevanceTerms} from '../src/notes/relevance'
 
@@ -89,5 +89,21 @@ describe('relevance', () => {
         const transcript = '佛学思想中国化与中华传统文化'
         expect(aggregateRelevance([], transcript)).toBe(0)
         expect(aggregateRelevance(['佛学思想中国化'], transcript)).toBeGreaterThan(0.4)
+    })
+})
+
+describe('parseBoardRegion', () => {
+    it('parses the 0-1000 JSON box into a normalised region', () => {
+        const region = parseBoardRegion('\u0060\u0060\u0060json\n{"x":100,"y":50,"w":800,"h":400}\n\u0060\u0060\u0060')
+        expect(region).not.toBeNull()
+        expect(region!.x).toBeCloseTo(0.1)
+        expect(region!.y).toBeCloseTo(0.05)
+        expect(region!.width).toBeCloseTo(0.8)
+        expect(region!.height).toBeCloseTo(0.4)
+    })
+    it('returns null for missing or tiny boxes', () => {
+        expect(parseBoardRegion('no json here')).toBeNull()
+        expect(parseBoardRegion('{"x":0,"y":0,"w":50,"h":50}')).toBeNull()
+        expect(parseBoardRegion('{"x":"bad","y":0,"w":500,"h":500}')).toBeNull()
     })
 })

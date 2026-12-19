@@ -19,6 +19,7 @@ export interface GenerateCallbacks {
 }
 
 export const REDUCE_INPUT_LIMIT = 20000
+export const MAP_CONCURRENCY = 2
 
 let counter = 0
 
@@ -80,14 +81,21 @@ export async function generateNotes(
     if (!chunks.length) throw new Error('没有可用于生成笔记的素材')
     const lang = detectNoteLanguage(segments)
 
-    const outlines: string[] = []
-    for (let index = 0; index < chunks.length; index++) {
-        callbacks.signal?.throwIfAborted()
-        callbacks.onProgress?.({phase: 'map', index: index + 1, count: chunks.length})
-        const outline = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang, classification), callbacks)
-        outlines.push(outline)
-        callbacks.onOutline?.(index + 1, outline)
+    const outlines: string[] = new Array(chunks.length).fill('')
+    let nextChunk = 0
+    let completedChunks = 0
+    const mapWorker = async () => {
+        while (true) {
+            const index = nextChunk++
+            if (index >= chunks.length) return
+            callbacks.signal?.throwIfAborted()
+            outlines[index] = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang, classification), callbacks)
+            completedChunks++
+            callbacks.onProgress?.({phase: 'map', index: completedChunks, count: chunks.length})
+        }
     }
+    await Promise.all(Array.from({length: Math.min(MAP_CONCURRENCY, chunks.length)}, () => mapWorker()))
+    for (let index = 0; index < outlines.length; index++) callbacks.onOutline?.(index + 1, outlines[index])
 
     let parts = outlines
     let guard = 0

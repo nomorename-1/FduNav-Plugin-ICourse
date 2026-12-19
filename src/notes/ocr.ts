@@ -88,69 +88,83 @@ export function enhanceForOcr(image: HTMLImageElement): HTMLCanvasElement {
     return canvas
 }
 
+const OCR_WORKERS = 2
+
 export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promise<Record<string, string>> {
     const result: Record<string, string> = {}
     if (!slides.length) return result
-    const worker = await createWorker('chi_sim', 1, {
+    const workerCount = Math.min(OCR_WORKERS, slides.length)
+    const workers = await Promise.all(Array.from({length: workerCount}, () => createWorker('chi_sim', 1, {
         workerPath: ocrAsset('ocr/worker.min.js'),
         corePath: ocrAsset('ocr/core'),
         langPath: ocrAsset('ocr/lang'),
         workerBlobURL: false
-    })
+    })))
     const seen = new Map<string, string>()
     const seenHashes: {hash: bigint; text: string}[] = []
+    const total = slides.length
+    let next = 0
+    let completed = 0
     try {
-        for (let index = 0; index < slides.length; index++) {
-            options.signal?.throwIfAborted()
-            const slide = slides[index]
-            options.onProgress?.({index, count: slides.length, done: false})
-            let image: string
-            try {
-                image = await options.loadImage(slide)
-            } catch (error) {
-                options.onSkipped?.(slide, error instanceof Error ? error.message : String(error))
-                options.onProgress?.({index: index + 1, count: slides.length, done: true})
-                continue
-            }
-            options.signal?.throwIfAborted()
-            const cachedText = seen.get(image)
-            if (cachedText !== undefined) {
-                if (cachedText) result[slide.imageUrl] = cachedText
-                options.onSlideText?.(slide, cachedText)
-                options.onProgress?.({index: index + 1, count: slides.length, done: true})
-                continue
-            }
-            const canvas = enhanceForOcr(await loadImageElement(image))
-            options.signal?.throwIfAborted()
-            const hash = differenceHash(canvas)
-            if (hash !== null) {
-                const match = seenHashes.find(item => hammingBits(item.hash, hash) <= NEAR_DUPLICATE_HAMMING)
-                if (match) {
-                    if (match.text) result[slide.imageUrl] = match.text
-                    options.onSlideText?.(slide, match.text)
-                    options.onProgress?.({index: index + 1, count: slides.length, done: true})
+        const runWorker = async (worker: Awaited<ReturnType<typeof createWorker>>) => {
+            while (true) {
+                const index = next++
+                if (index >= total) return
+                options.signal?.throwIfAborted()
+                const slide = slides[index]
+                const finish = () => {
+                    completed++
+                    options.onProgress?.({index: completed, count: total, done: true})
+                }
+                let image: string
+                try {
+                    image = await options.loadImage(slide)
+                } catch (error) {
+                    options.onSkipped?.(slide, error instanceof Error ? error.message : String(error))
+                    finish()
                     continue
                 }
+                options.signal?.throwIfAborted()
+                const cachedText = seen.get(image)
+                if (cachedText !== undefined) {
+                    if (cachedText) result[slide.imageUrl] = cachedText
+                    options.onSlideText?.(slide, cachedText)
+                    finish()
+                    continue
+                }
+                const canvas = enhanceForOcr(await loadImageElement(image))
+                options.signal?.throwIfAborted()
+                const hash = differenceHash(canvas)
+                if (hash !== null) {
+                    const match = seenHashes.find(item => hammingBits(item.hash, hash) <= NEAR_DUPLICATE_HAMMING)
+                    if (match) {
+                        if (match.text) result[slide.imageUrl] = match.text
+                        options.onSlideText?.(slide, match.text)
+                        finish()
+                        continue
+                    }
+                }
+                let recognized
+                try {
+                    recognized = await worker.recognize(canvas)
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    options.onSkipped?.(slide, 'OCR 识别失败：' + message)
+                    finish()
+                    continue
+                }
+                const text = cleanOcrText(recognized.data.text || '')
+                const confidence = typeof recognized.data.confidence === 'number' ? recognized.data.confidence : undefined
+                seen.set(image, text)
+                if (hash !== null) seenHashes.push({hash, text})
+                if (text) result[slide.imageUrl] = text
+                options.onSlideText?.(slide, text, confidence)
+                finish()
             }
-            let recognized
-            try {
-                recognized = await worker.recognize(canvas)
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                options.onSkipped?.(slide, `OCR 识别失败：${message}`)
-                options.onProgress?.({index: index + 1, count: slides.length, done: true})
-                continue
-            }
-            const text = cleanOcrText(recognized.data.text || '')
-            const confidence = typeof recognized.data.confidence === 'number' ? recognized.data.confidence : undefined
-            seen.set(image, text)
-            if (hash !== null) seenHashes.push({hash, text})
-            if (text) result[slide.imageUrl] = text
-            options.onSlideText?.(slide, text, confidence)
-            options.onProgress?.({index: index + 1, count: slides.length, done: true})
         }
+        await Promise.all(workers.map(worker => runWorker(worker)))
         return result
     } finally {
-        await worker.terminate().catch(() => undefined)
+        await Promise.all(workers.map(worker => worker.terminate().catch(() => undefined)))
     }
 }
