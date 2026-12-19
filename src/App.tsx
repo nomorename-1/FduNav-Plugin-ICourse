@@ -324,7 +324,7 @@ export default function App({client}: {client: PluginClient}) {
 
     async function loadStoredNote(courseId: string, lectureId: string) {
         try {
-            const stored = await loadNote(client, courseId, lectureId)
+            const stored = await loadNote(client, courseId, lectureId, settingsRef.current.quick === true)
             if (!mounted.current) return
             setNote(stored)
             setDraft(stored?.markdown ?? '')
@@ -767,7 +767,7 @@ export default function App({client}: {client: PluginClient}) {
                 source: material.source,
                 title: lecture.title
             }
-            await saveNote(client, course.id, lecture.id, stored)
+            await saveNote(client, course.id, lecture.id, stored, quick)
             if (ocrMsPerSlide !== null || chunkMs !== null || finalMs !== null || chunkCount > 0) {
                 persist({
                     ...(ocrMsPerSlide !== null ? {lastOcrMsPerSlide: Math.round(ocrMsPerSlide)} : {}),
@@ -810,7 +810,7 @@ export default function App({client}: {client: PluginClient}) {
                 ...(note?.fingerprint ? {fingerprint: note.fingerprint} : {}),
                 ...(note?.source ? {source: note.source} : {})
             }
-            await saveNote(client, course.id, lecture.id, stored)
+            await saveNote(client, course.id, lecture.id, stored, settingsRef.current.quick === true)
             if (!mounted.current) return
             setNote(stored)
             setDirty(false)
@@ -1060,7 +1060,10 @@ export default function App({client}: {client: PluginClient}) {
                                             <button className="primary" disabled={generating} onClick={() => void generate()}>生成课堂笔记</button>
                                             <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤500 字的要点清单">
                                                 <input type="checkbox" checked={settings.quick === true} disabled={generating}
-                                                       onChange={event => persist({quick: event.target.checked})}/>
+                                                       onChange={event => {
+                                                           persist({quick: event.target.checked})
+                                                           if (course && lecture) void loadStoredNote(course.id, lecture.id)
+                                                       }}/>
                                                 <span>快速要点（≤500字）</span>
                                             </label>
                                             {generating && <button onClick={() => abortRef.current?.abort()}>停止</button>}

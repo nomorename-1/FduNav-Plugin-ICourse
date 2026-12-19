@@ -78,8 +78,8 @@ const OCR_INDEX_KEY = 'ocrIndex'
 const VIDEO_PREFIX = 'video:'
 const VIDEO_INDEX_KEY = 'videoIndex'
 
-export function noteKey(courseId: string, lectureId: string): string {
-    return `${NOTE_PREFIX}${courseId}:${lectureId}`
+export function noteKey(courseId: string, lectureId: string, quick = false): string {
+    return `${NOTE_PREFIX}${courseId}:${lectureId}${quick ? ':quick' : ''}`
 }
 
 export function ocrKey(courseId: string, lectureId: string): string {
@@ -98,16 +98,16 @@ export async function saveSettings(client: PluginClient, settings: Settings): Pr
     await client.storage.set(SETTINGS_KEY, settings)
 }
 
-export async function loadNote(client: PluginClient, courseId: string, lectureId: string): Promise<StoredNote | null> {
-    return client.storage.get<StoredNote>(noteKey(courseId, lectureId))
+export async function loadNote(client: PluginClient, courseId: string, lectureId: string, quick = false): Promise<StoredNote | null> {
+    return client.storage.get<StoredNote>(noteKey(courseId, lectureId, quick))
 }
 
-export async function saveNote(client: PluginClient, courseId: string, lectureId: string, note: StoredNote): Promise<void> {
-    await client.storage.set(noteKey(courseId, lectureId), note)
+export async function saveNote(client: PluginClient, courseId: string, lectureId: string, note: StoredNote, quick = false): Promise<void> {
+    await client.storage.set(noteKey(courseId, lectureId, quick), note)
 }
 
-export async function deleteNote(client: PluginClient, courseId: string, lectureId: string): Promise<void> {
-    await client.storage.delete(noteKey(courseId, lectureId))
+export async function deleteNote(client: PluginClient, courseId: string, lectureId: string, quick = false): Promise<void> {
+    await client.storage.delete(noteKey(courseId, lectureId, quick))
 }
 
 export async function loadOcr(client: PluginClient, courseId: string, lectureId: string): Promise<Record<string, string> | null> {
