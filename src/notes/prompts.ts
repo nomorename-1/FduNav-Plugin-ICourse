@@ -104,7 +104,25 @@ function strategyOf(classification?: CourseClassification): {strategy: ZhStrateg
     return {strategy, extra}
 }
 
-export function mapMessages(part: number, total: number, chunk: string, title: string, lang: NoteLanguage = 'zh', classification?: CourseClassification): PluginLlmMessage[] {
+export function mapMessages(part: number, total: number, chunk: string, title: string, lang: NoteLanguage = 'zh', classification?: CourseClassification, quick = false): PluginLlmMessage[] {
+    if (quick && lang === 'en') {
+        return [
+            {role: 'system', content: EN_MAP_SYSTEM},
+            {
+                role: 'user',
+                content: `Lecture: ${title}\nThis is part ${part}/${total} of the material (English-language course, QUICK KEY-POINTS mode). List at most 2-4 key points for this part, one short sentence each; no details; use LaTeX for formulas; mark uncertain items 疑似; skip greetings and logistics; within 80 words.\n\n---\n${chunk}`
+            }
+        ]
+    }
+    if (quick) {
+        return [
+            {role: 'system', content: MAP_SYSTEM},
+            {
+                role: 'user',
+                content: `课程讲次：${title}\n这是第 ${part}/${total} 段素材（快速要点模式）。请只列本段最关键的 2–4 条要点，每条一句话，不要展开细节；公式用 LaTeX；看不清写「疑似」；不要寒暄与设备调试内容；全文不超过 120 字。\n\n---\n${chunk}`
+            }
+        ]
+    }
     if (lang === 'en') {
         return [
             {role: 'system', content: EN_MAP_SYSTEM},
@@ -149,7 +167,25 @@ export function mergeMessages(title: string, outline: string, lang: NoteLanguage
     ]
 }
 
-export function reduceMessages(title: string, outline: string, lang: NoteLanguage = 'zh', classification?: CourseClassification): PluginLlmMessage[] {
+export function reduceMessages(title: string, outline: string, lang: NoteLanguage = 'zh', classification?: CourseClassification, quick = false): PluginLlmMessage[] {
+    if (quick && lang === 'en') {
+        return [
+            {role: 'system', content: EN_REDUCE_SYSTEM},
+            {
+                role: 'user',
+                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 4-6 bullets, one short sentence each. Total readable text must be at most 500 characters — fewer is better. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
+            }
+        ]
+    }
+    if (quick) {
+        return [
+            {role: 'system', content: REDUCE_SYSTEM},
+            {
+                role: 'user',
+                content: `课程讲次：${title}\n下面是按时间顺序的各段提纲（快速要点模式）。请输出一份**要点清单**（Markdown，最多 2 个小节）：\n- 只保留最重要的 3–6 条要点，每条一句话；\n- 可读文字总数 ≤ 500 字，宁少勿多；\n- 不要写长段落、不要来源标注、不要时间轴、不要自测题；\n- 公式用 LaTeX（$...$）。\n\n---\n${outline}`
+            }
+        ]
+    }
     if (lang === 'en') {
         return [
             {role: 'system', content: EN_REDUCE_SYSTEM},
@@ -166,5 +202,15 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
             role: 'user',
             content: `课程讲次：${title}\n课程分类：${classificationLabel(classification)}${extra ? `\n分类提示：${extra}` : ''}\n下面是同一讲次按时间顺序的各段提纲。请整合为完整课堂笔记，按这些小节组织（没有内容的可省略）：\n${strategy.sections.map(section => `## ${section}`).join('\n')}\n要求：面向复习，写学生真正会记在笔记本上的关键语句；${strategy.rule}${extra} 保留来源标注（课件第 N 页 / mm:ss）。自测题是低优先级可选项：只有在素材内容适合时才在文末附 2–3 道简短自测题（可省略，不要为凑题而占用篇幅）。\n\n---\n${outline}`
         }
+    ]
+}
+
+export function quickCompressMessages(title: string, note: string, lang: NoteLanguage = 'zh'): PluginLlmMessage[] {
+    const instruction = lang === 'en'
+        ? `The note below exceeds 500 readable characters. Compress it into a bullet list of at most 6 bullets within 500 readable characters. Keep only the key points and formulas; drop source labels, timeline and self-test questions. Keep Markdown and LaTeX.`
+        : `下面这份笔记超过了 500 字（可读文字）。请把它压缩成 500 字以内的要点清单：只保留要点与关键公式，去掉来源标注、时间轴与自测题；保持 Markdown 与 LaTeX。`
+    return [
+        {role: 'system', content: lang === 'en' ? EN_REDUCE_SYSTEM : REDUCE_SYSTEM},
+        {role: 'user', content: `${lang === 'en' ? 'Lecture: ' : '课程讲次：'}${title}\n${instruction}\n\n---\n${note}`}
     ]
 }

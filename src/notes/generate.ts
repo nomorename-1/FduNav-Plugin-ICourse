@@ -1,7 +1,8 @@
 import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from './chunk'
 import type {MaterialSegment} from './material'
-import {detectNoteLanguage, mapMessages, mergeMessages, reduceMessages} from './prompts'
+import {detectNoteLanguage, mapMessages, mergeMessages, quickCompressMessages, reduceMessages} from './prompts'
+import {QUICK_TEXT_LIMIT, readableLength} from './quick'
 import type {CourseClassification} from './classify'
 
 export interface LlmLike {
@@ -75,7 +76,7 @@ async function callStream(
 
 export async function generateNotes(
     title: string, segments: MaterialSegment[], llm: LlmLike, callbacks: GenerateCallbacks = {},
-    classification?: CourseClassification
+    classification?: CourseClassification, quick = false
 ): Promise<string> {
     const chunks = chunkSegments(segments)
     if (!chunks.length) throw new Error('没有可用于生成笔记的素材')
@@ -89,7 +90,7 @@ export async function generateNotes(
             const index = nextChunk++
             if (index >= chunks.length) return
             callbacks.signal?.throwIfAborted()
-            outlines[index] = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang, classification), callbacks)
+            outlines[index] = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang, classification, quick), callbacks)
             completedChunks++
             callbacks.onProgress?.({phase: 'map', index: completedChunks, count: chunks.length})
         }
@@ -112,5 +113,10 @@ export async function generateNotes(
     }
 
     callbacks.onProgress?.({phase: 'final', index: 1, count: 1})
-    return await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang, classification), callbacks)
+    let markdown = await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang, classification, quick), callbacks)
+    if (quick && readableLength(markdown) > QUICK_TEXT_LIMIT) {
+        const compressed = await callStream(llm, quickCompressMessages(title, markdown, lang), callbacks)
+        if (compressed.trim()) markdown = compressed.trim()
+    }
+    return markdown
 }

@@ -11,6 +11,7 @@ import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
 import {captureKeyframes, cropBoardFrame, type BoardRegion} from './notes/video'
 import {detectBoardRegion, readFrameWithVision} from './notes/vision'
+import {QUICK_MAX_FRAMES, QUICK_MAX_OCR_SLIDES} from './notes/quick'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -385,6 +386,7 @@ export default function App({client}: {client: PluginClient}) {
         setNoteMessage('')
         setOutlines([])
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
+        const quick = settingsRef.current.quick === true
         const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
         queueRef.current = [
             {key: 'prepare', title: '读取素材', weight: 1},
@@ -457,7 +459,7 @@ export default function App({client}: {client: PluginClient}) {
                 }
                 const hasSlideText = slideList.some(slide => (slide.text ?? '').trim().length > 0)
                 if (slideList.length > 0 && !hasSlideText && !ocrDone) {
-                    const chosen = sampleSlides(slideList, MAX_OCR_SLIDES)
+                    const chosen = sampleSlides(slideList, quick ? QUICK_MAX_OCR_SLIDES : MAX_OCR_SLIDES)
                     const pending = chosen.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
                     const total = chosen.length
                     const offset = total - pending.length
@@ -571,7 +573,7 @@ export default function App({client}: {client: PluginClient}) {
                         const frames = await captureKeyframes(opened.src, {
                             intervalSec: videoSettings.intervalSec,
                             width: videoSettings.width,
-                            maxFrames: videoSettings.maxFrames,
+                            maxFrames: quick ? Math.min(videoSettings.maxFrames, QUICK_MAX_FRAMES) : videoSettings.maxFrames,
                             signal: controller.signal,
                             onProgress: info2 => {
                                 if (!mounted.current) return
@@ -682,7 +684,7 @@ export default function App({client}: {client: PluginClient}) {
                 material = combineMaterial(videoSlides, {}, transcriptList)
             } else {
                 const ocrTexts = slideOcrCache ?? await prepareSlideOcr()
-                material = combineMaterial(slideList, ocrTexts, transcriptList)
+                material = combineMaterial(quick ? sampleSlides(slideList, QUICK_MAX_OCR_SLIDES) : slideList, ocrTexts, transcriptList)
             }
             if (!material) throw new Error('这一讲没有可用的课件文字或文字稿素材，无法生成笔记')
             let chunkMs: number | null = null
@@ -747,7 +749,7 @@ export default function App({client}: {client: PluginClient}) {
                 onOutline: (index, outline) => {
                     if (mounted.current) setOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
                 }
-            }, classification)
+            }, classification, quick)
             if (partialTimer.current !== null) {
                 window.clearTimeout(partialTimer.current)
                 partialTimer.current = null
@@ -1056,6 +1058,11 @@ export default function App({client}: {client: PluginClient}) {
                                     <div className="tab-body">
                                         <div className="toolbar">
                                             <button className="primary" disabled={generating} onClick={() => void generate()}>生成课堂笔记</button>
+                                            <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤500 字的要点清单">
+                                                <input type="checkbox" checked={settings.quick === true} disabled={generating}
+                                                       onChange={event => persist({quick: event.target.checked})}/>
+                                                <span>快速要点（≤500字）</span>
+                                            </label>
                                             {generating && <button onClick={() => abortRef.current?.abort()}>停止</button>}
                                             <button disabled={!draft.trim() || generating} onClick={() => void saveCurrentNote()}>保存</button>
                                             <button disabled={!draft.trim()} onClick={() => void copyNote()}>复制 Markdown</button>

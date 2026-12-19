@@ -173,3 +173,6 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .task-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .task-meta b { color: var(--text); font-weight: 600; }
 .setting-row select.wide { width: 230px; }
+
+.quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+.quick-toggle input { margin: 0; }

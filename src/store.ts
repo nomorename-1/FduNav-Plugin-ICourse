@@ -36,6 +36,7 @@ export function normalizeVideoSettings(value: unknown): VideoSettings {
 }
 
 export interface Settings {
+    quick?: boolean
     term?: string
     lastCourseId?: string
     lastLectureId?: string

@@ -5,6 +5,7 @@ import {generateNotes} from '../src/notes/generate'
 import {bigramDice, cleanTranscript, clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
 import {cleanOcrText} from '../src/notes/ocr-text'
 import {detectNoteLanguage, mapMessages, mergeMessages, reduceMessages} from '../src/notes/prompts'
+import {readableLength} from '../src/notes/quick'
 import {noteKey} from '../src/store'
 
 describe('material', () => {
@@ -273,5 +274,21 @@ describe('near-duplicate slide dedupe', () => {
         expect(texts[0]).toContain('【课件第 2 页】')
         expect(texts[0]).toContain('Soft fascination rests directed attention.')
         expect(texts[1]).toBe('【课件第 3 页】The Modern Paradox and its two-sided crisis.')
+    })
+})
+describe('quick mode', () => {
+    it('measures readable length without markdown/LaTeX noise', () => {
+        expect(readableLength('## 标题\n- **要点**：$x^2$')).toBeLessThan(20)
+        expect(readableLength('a'.repeat(500))).toBe(500)
+    })
+    it('quick reduce prompt asks for at most 500 readable characters', () => {
+        const messages = reduceMessages('讲', '提纲', 'zh', undefined, true)
+        expect(messages[1].content).toContain('500')
+        const en = reduceMessages('Lecture', 'outline', 'en', undefined, true)
+        expect(en[1].content).toContain('500')
+    })
+    it('quick map prompt is short and simplified', () => {
+        const messages = mapMessages(1, 2, '素材', '讲', 'zh', undefined, true)
+        expect(messages[1].content).toContain('120')
     })
 })
