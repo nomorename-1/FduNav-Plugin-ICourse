@@ -364,6 +364,7 @@ export default function App({client}: {client: PluginClient}) {
             }
             const hasSlideText = slideList.some(slide => (slide.text ?? '').trim().length > 0)
             let ocrMsPerSlide: number | null = null
+            let skippedSlides = 0
             if (slideList.length > 0 && !hasSlideText && !ocrDone) {
                 const chosen = sampleSlides(slideList, MAX_OCR_SLIDES)
                 const pending = chosen.filter(slide => !Object.hasOwn(ocrTexts, slide.imageUrl))
@@ -404,6 +405,9 @@ export default function App({client}: {client: PluginClient}) {
                             localOcr[slide.imageUrl] = text
                             if (!mounted.current) return
                             setOcrText(prev => ({...prev, [slide.imageUrl]: text}))
+                        },
+                        onSkipped: () => {
+                            skippedSlides++
                         }
                     })
                 }
@@ -496,7 +500,7 @@ export default function App({client}: {client: PluginClient}) {
                 setNote(stored)
                 setProgress({label: '完成', percent: 100})
                 const label = material.source === 'mixed' ? '课件文字 + 文字稿' : material.source === 'ppt' ? '课件文字' : '文字稿'
-                setNoteMessage(`已用${label}生成并保存`)
+                setNoteMessage(`已用${label}生成并保存${skippedSlides > 0 ? `（跳过 ${skippedSlides} 页读取失败的课件）` : ''}`)
             }
         } catch (error) {
             if (!mounted.current) return

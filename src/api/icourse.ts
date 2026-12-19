@@ -116,7 +116,7 @@ export function createIcourseApi(client: PluginClient): IcourseApi {
         async slideImageData(imageUrl) {
             if (!imageUrl.startsWith(ICOURSE_ORIGIN + '/')) throw new Error('课件图片地址不在 iCourse 域内，已拒绝加载')
             let lastError: unknown = null
-            for (let attempt = 0; attempt < 2; attempt++) {
+            for (let attempt = 0; attempt < 3; attempt++) {
                 try {
                     const response = await client.net.fetch({
                         url: imageUrl, method: 'GET', auth: 'fudan-uis', responseType: 'dataUrl', timeoutMs: 60000
@@ -127,6 +127,7 @@ export function createIcourseApi(client: PluginClient): IcourseApi {
                     return response.body
                 } catch (error) {
                     lastError = error
+                    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500))
                 }
             }
             throw lastError instanceof Error ? lastError : new Error('课件图片获取失败')

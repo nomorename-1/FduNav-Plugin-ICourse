@@ -12,6 +12,7 @@ export interface OcrOptions {
     loadImage: (slide: PptSlide) => Promise<string>
     onProgress?: (info: OcrProgress) => void
     onSlideText?: (slide: PptSlide, text: string) => void
+    onSkipped?: (slide: PptSlide, reason: string) => void
     signal?: AbortSignal
 }
 
@@ -67,7 +68,14 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
             options.signal?.throwIfAborted()
             const slide = slides[index]
             options.onProgress?.({index, count: slides.length, done: false})
-            const image = await options.loadImage(slide)
+            let image: string
+            try {
+                image = await options.loadImage(slide)
+            } catch (error) {
+                options.onSkipped?.(slide, error instanceof Error ? error.message : String(error))
+                options.onProgress?.({index: index + 1, count: slides.length, done: true})
+                continue
+            }
             options.signal?.throwIfAborted()
             const cachedText = seen.get(image)
             if (cachedText !== undefined) {
@@ -83,7 +91,9 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
                 recognized = await worker.recognize(canvas)
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
-                throw new Error(`OCR 识别第 ${slide.order} 页失败：${message}`)
+                options.onSkipped?.(slide, `OCR 识别失败：${message}`)
+                options.onProgress?.({index: index + 1, count: slides.length, done: true})
+                continue
             }
             const text = cleanOcrText(recognized.data.text || '')
             seen.set(image, text)

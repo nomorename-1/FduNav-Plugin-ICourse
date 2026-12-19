@@ -4,7 +4,7 @@ import {chunkSegments} from '../src/notes/chunk'
 import {generateNotes} from '../src/notes/generate'
 import {cleanTranscript, clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
 import {cleanOcrText} from '../src/notes/ocr-text'
-import {mapMessages, mergeMessages, reduceMessages} from '../src/notes/prompts'
+import {detectNoteLanguage, mapMessages, mergeMessages, reduceMessages} from '../src/notes/prompts'
 import {noteKey} from '../src/store'
 
 describe('material', () => {
@@ -205,5 +205,43 @@ describe('combineMaterial dedupe', () => {
         const material = combineMaterial(slides, ocr, [])
         expect(material?.slideCount).toBe(2)
         expect(material?.segments.map(s => s.text)).toEqual(['【课件第 1 页】极限的定义', '【课件第 3 页】极限的运算法则'])
+    })
+})
+describe('detectNoteLanguage', () => {
+    it('detects English and Chinese lecture material', () => {
+        expect(detectNoteLanguage([{text: 'The Healing Power of Nature: cities keep the body on guard and the mind switched on.'}])).toBe('en')
+        expect(detectNoteLanguage([{text: '今天我们讲极限的定义与运算法则'}])).toBe('zh')
+        expect(detectNoteLanguage([{text: '【课件第 1 页】The healing power of nature'}])).toBe('en')
+        expect(detectNoteLanguage([])).toBe('zh')
+    })
+})
+
+describe('English lecture prompts', () => {
+    it('asks for English-first notes with new words, concepts and skills', () => {
+        const map = mapMessages(1, 2, 'material', 'B4U6 Nature and Man', 'en').map(item => item.content).join('\n')
+        expect(map).toContain('Mainly in English')
+        expect(map).toContain('new words & phrases')
+        expect(map).toContain('techniques')
+        const reduce = reduceMessages('B4U6', 'outline', 'en').map(item => item.content).join('\n')
+        expect(reduce).toContain('## New Words & Phrases')
+        expect(reduce).toContain('## Skills & Techniques')
+        expect(reduce).toContain('mainly in English')
+        expect(reduce).toContain('LOW-PRIORITY')
+    })
+
+    it('keeps the Chinese prompt for Chinese lectures', () => {
+        const reduce = reduceMessages('讲次', '提纲').map(item => item.content).join('\n')
+        expect(reduce).toContain('定理与公式')
+        expect(reduce).not.toContain('New Words')
+    })
+
+    it('generateNotes picks the English prompt track automatically', async () => {
+        const calls: PluginLlmMessage[][] = []
+        const llm = {
+            async stream(input: {messages: PluginLlmMessage[]}, _onDelta: (text: string) => void) { calls.push(input.messages); return 'note' },
+            async cancel() { return true }
+        }
+        await generateNotes('B4U6', [{text: 'The Healing Power of Nature: cities keep the body on guard and the mind switched on and more English text here.'}], llm)
+        expect(calls[0][0].content).toContain('English-language course')
     })
 })

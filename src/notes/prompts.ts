@@ -1,10 +1,38 @@
 import type {PluginLlmMessage} from '@fdunav/sdk'
 
+export type NoteLanguage = 'zh' | 'en'
+
+export function detectNoteLanguage(segments: {text: string}[]): NoteLanguage {
+    let latin = 0
+    let cjk = 0
+    for (const segment of segments) {
+        for (const ch of segment.text) {
+            const code = ch.codePointAt(0) ?? 0
+            if (code >= 0x4e00 && code <= 0x9fff) cjk++
+            else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin++
+        }
+    }
+    return latin > 0 && latin >= (latin + cjk) * 0.5 ? 'en' : 'zh'
+}
+
 const MAP_SYSTEM = '你是一名擅长帮大学生整理课堂笔记的助教。你会拿到同一讲次、按时间排列的两路素材：带【课件第 N 页】标记的课件文字（由 PPT 截图 OCR 得到，可能有识别错误），以及带 [mm:ss] 时间戳的课堂语音转写（口语、可能有错字）。只依据素材整理，不编造；素材里没有的内容写「素材未提及」。'
+
+const EN_MAP_SYSTEM = 'You are a teaching assistant who writes university lecture notes. The material is from an English-language course: slide text marked 【课件第 N 页】 (OCR of PPT screenshots, may contain OCR errors) and a [mm:ss]-timestamped lecture transcript (spoken English, may contain typos). Write mainly in English, keep the original English terms, definitions and quotations; Chinese is only for short glosses (e.g. 中文释义). Only use the given material; write 「素材未提及」 when something is absent.'
 
 const REDUCE_SYSTEM = '你是一名擅长帮大学生整理课堂笔记的助教。请把同一讲次各段的提纲整合成一份学生可以直接抄进笔记本、拿来复习的课堂笔记（Markdown）。只依据素材，不编造；公式用 LaTeX（$...$）；每条关键内容保留来源标注（课件第 N 页 / mm:ss）。'
 
-export function mapMessages(part: number, total: number, chunk: string, title: string): PluginLlmMessage[] {
+const EN_REDUCE_SYSTEM = 'You are a teaching assistant who writes university lecture notes. Merge the outlines of one English-language lecture into a complete, revision-ready Markdown note. Write MAINLY IN ENGLISH — keep the original English terms, definitions, quotations and examples; Chinese is only for short glosses (e.g. 中文释义). Use LaTeX ($...$) for formulas; keep the source labels (课件第 N 页 / mm:ss); do not invent facts.'
+
+export function mapMessages(part: number, total: number, chunk: string, title: string, lang: NoteLanguage = 'zh'): PluginLlmMessage[] {
+    if (lang === 'en') {
+        return [
+            {role: 'system', content: EN_MAP_SYSTEM},
+            {
+                role: 'user',
+                content: `Lecture: ${title}\nThis is part ${part}/${total} of the material (an English-language course). Write an outline (Markdown list) for this part:\n1. Mainly in English: keep the original English terms, definitions, examples and quotations; Chinese only as short glosses.\n2. Focus on: new words & phrases (word + 中文释义 + example sentence), new concepts, reading/writing/speaking skills and techniques, text structure and key points.\n3. Use LaTeX ($...$) for any formulas.\n4. End each point with its source label (课件第 N 页 / mm:ss); skip greetings and logistics.\n5. Correct obvious OCR/ASR misrecognitions from context; mark uncertain ones as 疑似.\nKeep it within 1200 characters.\n\n---\n${chunk}`
+            }
+        ]
+    }
     return [
         {role: 'system', content: MAP_SYSTEM},
         {
@@ -14,7 +42,16 @@ export function mapMessages(part: number, total: number, chunk: string, title: s
     ]
 }
 
-export function mergeMessages(title: string, outline: string): PluginLlmMessage[] {
+export function mergeMessages(title: string, outline: string, lang: NoteLanguage = 'zh'): PluginLlmMessage[] {
+    if (lang === 'en') {
+        return [
+            {role: 'system', content: 'You are careful lecture-note assistant. Only use the given material. Merge and compress the outlines: deduplicate, keep the English terms, definitions, examples, skills, formulas and source labels. Output Markdown.'},
+            {
+                role: 'user',
+                content: `Lecture: ${title}\nBelow are the outlines of this lecture in time order. Merge and compress them into a shorter outline (at most 70% of the original), mainly in English, keeping key conclusions, formulas, derivations and source labels.\n\n---\n${outline}`
+            }
+        ]
+    }
     return [
         {role: 'system', content: '你是严谨的课堂笔记整理助手。只依据给定素材，不合并不存在的结论。把多段提纲合并压缩，去重，保留公式与推导步骤、来源标注与主题结构。输出 Markdown。'},
         {
@@ -24,7 +61,16 @@ export function mergeMessages(title: string, outline: string): PluginLlmMessage[
     ]
 }
 
-export function reduceMessages(title: string, outline: string): PluginLlmMessage[] {
+export function reduceMessages(title: string, outline: string, lang: NoteLanguage = 'zh'): PluginLlmMessage[] {
+    if (lang === 'en') {
+        return [
+            {role: 'system', content: EN_REDUCE_SYSTEM},
+            {
+                role: 'user',
+                content: `Lecture: ${title}\nBelow are the outlines of this lecture in time order. Merge them into a complete lecture note, mainly in English, organized under these sections (omit empty ones):\n## Overview\n## Key Concepts & Definitions\n## New Words & Phrases (word — 中文释义 — example sentence)\n## Skills & Techniques (reading / writing / speaking / study skills)\n## Examples & Analysis\n## Common Pitfalls & Exam Points\n## Timeline\nRequirements: write what a student would really put in a notebook; keep the English wording, definitions and quotations; Chinese only as short glosses; keep the source labels (课件第 N 页 / mm:ss); use LaTeX ($...$) for formulas. Self-test questions are a LOW-PRIORITY optional extra: only add 2–3 short questions at the end when the material suits it (may be omitted; do not pad).\n\n---\n${outline}`
+            }
+        ]
+    }
     return [
         {role: 'system', content: REDUCE_SYSTEM},
         {

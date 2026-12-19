@@ -1,7 +1,7 @@
 import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from './chunk'
 import type {MaterialSegment} from './material'
-import {mapMessages, mergeMessages, reduceMessages} from './prompts'
+import {detectNoteLanguage, mapMessages, mergeMessages, reduceMessages} from './prompts'
 
 export interface LlmLike {
     stream(input: {requestId: string; messages: PluginLlmMessage[]}, onDelta: (text: string) => void): Promise<string>
@@ -76,12 +76,13 @@ export async function generateNotes(
 ): Promise<string> {
     const chunks = chunkSegments(segments)
     if (!chunks.length) throw new Error('没有可用于生成笔记的素材')
+    const lang = detectNoteLanguage(segments)
 
     const outlines: string[] = []
     for (let index = 0; index < chunks.length; index++) {
         callbacks.signal?.throwIfAborted()
         callbacks.onProgress?.({phase: 'map', index: index + 1, count: chunks.length})
-        const outline = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title), callbacks)
+        const outline = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang), callbacks)
         outlines.push(outline)
         callbacks.onOutline?.(index + 1, outline)
     }
@@ -95,11 +96,11 @@ export async function generateNotes(
         for (let index = 0; index < batches.length; index++) {
             callbacks.signal?.throwIfAborted()
             callbacks.onProgress?.({phase: 'merge', index: index + 1, count: batches.length})
-            merged.push(await callStream(llm, mergeMessages(title, batches[index]), callbacks))
+            merged.push(await callStream(llm, mergeMessages(title, batches[index], lang), callbacks))
         }
         parts = merged
     }
 
     callbacks.onProgress?.({phase: 'final', index: 1, count: 1})
-    return await callStream(llm, reduceMessages(title, parts.join('\n\n')), callbacks)
+    return await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang), callbacks)
 }
