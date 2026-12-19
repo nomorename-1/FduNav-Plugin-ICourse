@@ -1,4 +1,4 @@
-export type CourseFamily = '文' | '理' | '工' | '医' | '通用'
+export type CourseFamily = '文' | '理' | '工' | '医' | '通识' | '通用'
 
 export interface CourseIdentity {
     title?: string
@@ -18,6 +18,8 @@ interface FamilyRule {
     family: CourseFamily
     pattern: RegExp
 }
+
+const GENERAL_COURSE = /实践教育|劳动教育|军训|军事理论|军事技能|国家安全教育|心理健康|体育|足球|篮球|排球|羽毛球|乒乓球|网球|武术|太极拳|游泳|入学教育|健康教育|职业发展|就业指导|美育/
 
 const COLLEGE_RULES: FamilyRule[] = [
     {family: '医', pattern: /基础医学院|临床医学院|公共卫生学院|药学院|护理学院|口腔医学院|中山医院|华山医院|肿瘤医院|妇产科医院|儿科医院|眼耳鼻喉科医院|法医|放射医学|影像医学/},
@@ -52,6 +54,10 @@ export function classifyCourse(identity: CourseIdentity): CourseClassification {
     const title = (identity.title ?? '').trim()
     const code = (identity.code ?? '').trim()
     const politics = /马克思|思想政治|思政|习近平|毛泽东|党史|社会主义|形势与政策|近现代史纲要/.test(college + ' ' + title)
+
+    if (title && GENERAL_COURSE.test(title)) {
+        return {family: '通识', college, politics, basis: `课程名称「${title}」属通识/公共基础课`, confident: true}
+    }
 
     if (college) {
         const rule = COLLEGE_RULES.find(item => item.pattern.test(college))

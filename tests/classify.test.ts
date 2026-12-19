@@ -28,6 +28,34 @@ describe('classifyCourse', () => {
     })
 })
 
+describe('通识 / 公共基础课 override', () => {
+    it('路由实践教育、军事理论、心理健康、体育等到 通识（优先于院系）', () => {
+        expect(classifyCourse({title: '新时代实践教育Ⅰ', college: '305 计算与智能创新学院', code: 'GEIP10004.138'}))
+            .toMatchObject({family: '通识', college: '计算与智能创新学院', politics: false})
+        expect(classifyCourse({title: '军事理论'}).family).toBe('通识')
+        expect(classifyCourse({title: '军事理论', college: '武装部'}).family).toBe('通识')
+        expect(classifyCourse({title: '大学生国家安全教育'}).family).toBe('通识')
+        expect(classifyCourse({title: '心理健康与大学生活'}).family).toBe('通识')
+        expect(classifyCourse({title: '足球（一）'}).family).toBe('通识')
+    })
+
+    it('does not touch 专业课 / 思政课', () => {
+        expect(classifyCourse({title: '高级英语', college: '大学英语教学部'}).family).toBe('文')
+        expect(classifyCourse({title: '形势与政策', college: '马克思主义学院'})).toMatchObject({family: '文', politics: true})
+        expect(classifyCourse({title: '微积分AⅠ', college: '305 计算与智能创新学院'}).family).toBe('工')
+        expect(classifyCourse({title: '程序设计', college: '305 计算与智能创新学院'}).family).toBe('工')
+    })
+
+    it('uses 通识 sections in the prompt', () => {
+        const general = {family: '通识' as const, college: '计算与智能创新学院', politics: false, basis: '', confident: true}
+        const reduce = reduceMessages('讲次', '提纲', 'zh', general).map(item => item.content).join('\n')
+        expect(reduce).toContain('核心概念与要点')
+        expect(reduce).toContain('规则·方法·实务')
+        expect(reduce).toContain('通识/公共基础课程')
+        expect(reduce).not.toContain('定理与公式')
+    })
+})
+
 describe('note strategy follows the classification', () => {
     it('uses 文科 sections (no 定理/例题) for 思政 course', () => {
         const wen = cls('文', '马克思主义学院', true)
