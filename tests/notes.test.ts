@@ -2,7 +2,7 @@ import {describe, expect, it} from 'vitest'
 import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from '../src/notes/chunk'
 import {generateNotes} from '../src/notes/generate'
-import {cleanTranscript, clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
+import {bigramDice, cleanTranscript, clock, combineMaterial, fingerprint, pptMaterial, transcriptMaterial} from '../src/notes/material'
 import {cleanOcrText} from '../src/notes/ocr-text'
 import {detectNoteLanguage, mapMessages, mergeMessages, reduceMessages} from '../src/notes/prompts'
 import {noteKey} from '../src/store'
@@ -243,5 +243,29 @@ describe('English lecture prompts', () => {
         }
         await generateNotes('B4U6', [{text: 'The Healing Power of Nature: cities keep the body on guard and the mind switched on and more English text here.'}], llm)
         expect(calls[0][0].content).toContain('English-language course')
+    })
+})
+describe('near-duplicate slide dedupe', () => {
+    it('computes bigram dice similarity', () => {
+        expect(bigramDice('abcd', 'abcd')).toBe(1)
+        expect(bigramDice('', 'abc')).toBe(0)
+        expect(bigramDice('abcd', 'abce')).toBeGreaterThan(0.2)
+        expect(bigramDice('abcd', 'wxyz')).toBe(0)
+    })
+
+    it('drops near-duplicate slides and keeps the longer text', () => {
+        const base = 'Natural light and sound slow the body down and help the mind shift from alertness to rest. '.repeat(3)
+        const slides = [
+            {order: 1, seconds: 0, at: '00:00', imageUrl: 's1'},
+            {order: 2, seconds: 30, at: '00:30', imageUrl: 's2'},
+            {order: 3, seconds: 60, at: '01:00', imageUrl: 's3'}
+        ]
+        const ocr = {s1: base, s2: base + 'Soft fascination rests directed attention.', s3: 'The Modern Paradox and its two-sided crisis.'}
+        const material = combineMaterial(slides, ocr, [])
+        expect(material?.slideCount).toBe(2)
+        const texts = material?.segments.map(s => s.text) ?? []
+        expect(texts[0]).toContain('【课件第 2 页】')
+        expect(texts[0]).toContain('Soft fascination rests directed attention.')
+        expect(texts[1]).toBe('【课件第 3 页】The Modern Paradox and its two-sided crisis.')
     })
 })

@@ -45,6 +45,30 @@ export function isFillerSegment(text: string): boolean {
     return compact.length <= 4 && filler.test(compact)
 }
 
+export const SLIDE_SIMILARITY = 0.9
+
+export function bigramDice(left: string, right: string): number {
+    if (!left || !right) return 0
+    if (left === right) return 1
+    if (left.length < 2 || right.length < 2) return 0
+    const grams = (text: string) => {
+        const map = new Map<string, number>()
+        for (let index = 0; index < text.length - 1; index++) {
+            const gram = text.slice(index, index + 2)
+            map.set(gram, (map.get(gram) ?? 0) + 1)
+        }
+        return map
+    }
+    const a = grams(left)
+    const b = grams(right)
+    let shared = 0
+    for (const [gram, count] of a) {
+        const other = b.get(gram)
+        if (other) shared += Math.min(count, other)
+    }
+    return (2 * shared) / (left.length - 1 + right.length - 1)
+}
+
 export interface CleanedTranscript {
     segments: TranscriptSegment[]
     removed: number
@@ -108,13 +132,27 @@ export function transcriptMaterial(segments: TranscriptSegment[]): Material | nu
 
 export function combineMaterial(slides: PptSlide[], ocrText: Record<string, string>, transcript: TranscriptSegment[]): Material | null {
     const events: {seconds: number; at?: string; text: string; slide: boolean}[] = []
-    const seenSlides = new Set<string>()
+    const seenSlides: {key: string; index: number}[] = []
     for (const slide of slides) {
         const body = (ocrText[slide.imageUrl] ?? slide.text ?? '').trim()
         if (!body) continue
         const slideKey = normalizeForDedupe(body)
-        if (slideKey && seenSlides.has(slideKey)) continue
-        if (slideKey) seenSlides.add(slideKey)
+        if (slideKey) {
+            const match = seenSlides.find(item => item.key === slideKey || bigramDice(item.key, slideKey) >= SLIDE_SIMILARITY)
+            if (match) {
+                if (slideKey.length > match.key.length * 1.1) {
+                    events[match.index] = {
+                        ...events[match.index],
+                        ...(slide.at ? {at: slide.at} : {}),
+                        seconds: slide.seconds ?? clockToSeconds(slide.at),
+                        text: `【课件第 ${slide.order} 页】${body}`
+                    }
+                    match.key = slideKey
+                }
+                continue
+            }
+            seenSlides.push({key: slideKey, index: events.length})
+        }
         events.push({
             seconds: slide.seconds ?? clockToSeconds(slide.at),
             ...(slide.at ? {at: slide.at} : {}),

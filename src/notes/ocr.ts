@@ -20,6 +20,41 @@ function ocrAsset(path: string): string {
     return new URL(path, window.location.href).href
 }
 
+export const NEAR_DUPLICATE_HAMMING = 3
+
+export function differenceHash(canvas: HTMLCanvasElement): bigint | null {
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    const small = document.createElement('canvas')
+    small.width = 9
+    small.height = 8
+    const smallContext = small.getContext('2d', {willReadFrequently: true})
+    if (!smallContext) return null
+    smallContext.drawImage(canvas, 0, 0, 9, 8)
+    const data = smallContext.getImageData(0, 0, 9, 8).data
+    let hash = 0n
+    for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+            const i = (y * 9 + x) * 4
+            const j = i + 4
+            const left = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114
+            const right = data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114
+            hash = (hash << 1n) | (left > right ? 1n : 0n)
+        }
+    }
+    return hash
+}
+
+export function hammingBits(left: bigint, right: bigint): number {
+    let value = left ^ right
+    let count = 0
+    while (value) {
+        count += Number(value & 1n)
+        value >>= 1n
+    }
+    return count
+}
+
 function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
         const image = new Image()
@@ -63,6 +98,7 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
         workerBlobURL: false
     })
     const seen = new Map<string, string>()
+    const seenHashes: {hash: bigint; text: string}[] = []
     try {
         for (let index = 0; index < slides.length; index++) {
             options.signal?.throwIfAborted()
@@ -86,6 +122,16 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
             }
             const canvas = enhanceForOcr(await loadImageElement(image))
             options.signal?.throwIfAborted()
+            const hash = differenceHash(canvas)
+            if (hash !== null) {
+                const match = seenHashes.find(item => hammingBits(item.hash, hash) <= NEAR_DUPLICATE_HAMMING)
+                if (match) {
+                    if (match.text) result[slide.imageUrl] = match.text
+                    options.onSlideText?.(slide, match.text)
+                    options.onProgress?.({index: index + 1, count: slides.length, done: true})
+                    continue
+                }
+            }
             let recognized
             try {
                 recognized = await worker.recognize(canvas)
@@ -97,6 +143,7 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
             }
             const text = cleanOcrText(recognized.data.text || '')
             seen.set(image, text)
+            if (hash !== null) seenHashes.push({hash, text})
             if (text) result[slide.imageUrl] = text
             options.onSlideText?.(slide, text)
             options.onProgress?.({index: index + 1, count: slides.length, done: true})

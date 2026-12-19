@@ -22,7 +22,7 @@ export interface StoredOcr {
     texts: Record<string, string>
 }
 
-export const OCR_VERSION = 3
+export const OCR_VERSION = 6
 export const OCR_CACHE_LIMIT = 20
 
 const SETTINGS_KEY = 'settings'
