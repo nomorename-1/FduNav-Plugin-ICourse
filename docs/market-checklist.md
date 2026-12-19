@@ -33,9 +33,18 @@
 2. 打 tag `v0.6.0`，创建 Release（非 draft/非 prerelease），上传 `package.zip`，Release notes 写变更。
 3. `gh repo fork CPJiNan/FduNav-Desktop`（当前账号只有读权限）。
 4. 在 fork 的 `plugins.json` 追加条目并更新 `updatedAt`：
+   在 `plugins.json` 的 `plugins` 数组末尾追加（2 空格缩进、字段顺序与现有条目一致：id / name / description / repo），并把 `updatedAt` 改为提交时刻（UTC，形如 `2026-12-19T05:14:50Z`）：
+
    ```json
-   {"id":"org.fdunav.icourse-notes","name":"iCourse 课堂笔记","description":"在 FduNav 中浏览复旦 iCourse 课程与讲次，OCR 课件截图并结合文字稿生成 Markdown 课堂笔记。","repo":"https://github.com/nomorename-1/FduNav-Plugin-ICourse"}
+    {
+      "id": "org.fdunav.icourse-notes",
+      "name": "iCourse 课堂笔记",
+      "description": "在 FduNav 中浏览复旦 iCourse 课程与讲次，OCR 课件截图并结合文字稿生成 Markdown 课堂笔记。",
+      "repo": "https://github.com/nomorename-1/FduNav-Plugin-ICourse"
+    }
    ```
+
+   完整补丁后的文件预览见 `docs/plugins.json.patched.json`（共 13 条，含新条目）。
 5. 向 `CPJiNan/FduNav-Desktop:main` 提 PR（只改 `plugins.json`，约 +6 行），PR 描述参照已合并 PR #81：
 
    ```markdown

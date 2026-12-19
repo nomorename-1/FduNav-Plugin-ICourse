@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-12-19T05:14:50Z",
+  "plugins": [
+    {
+      "id": "top.cpjinan.rhinelabui",
+      "name": "莱茵生命 UI",
+      "description": "莱茵生命主题的 FduNav 整窗界面。",
+      "repo": "https://github.com/CPJiNan/FduNav-Plugin-RhineLabUI"
+    },
+    {
+      "id": "com.github.avenirlogos.course-planner",
+      "name": "选课助手",
+      "description": "拖拽预演课表、识别时间冲突并自动连锁换班的复旦选课助手。",
+      "repo": "https://github.com/Avenirlogos/FduNav-Plugin-CoursePlanner"
+    },
+    {
+      "id": "com.github.avenirlogos.treehole",
+      "name": "树洞推荐",
+      "description": "根据标签偏好和阅读记录，在本机推荐树洞帖子。支持关键词搜索、标签翻页、自定义专区，以及默认、古籍、日报、终端四种阅读主题。",
+      "repo": "https://github.com/Avenirlogos/FduNav-Plugin-Treehole"
+    },
+    {
+      "id": "io.github.greencherry2108.course-insights",
+      "name": "课程评价",
+      "description": "结合旦挞课评与树洞上下文，整理有原文依据的课程和教师评价，过滤资料交易。",
+      "repo": "https://github.com/Greencherry2108/FduNav-Plugin-CourseInsights"
+    },
+    {
+      "id": "com.github.narcissus.desktop-calendar",
+      "name": "桌面日历",
+      "description": "桌面半透明日历",
+      "repo": "https://github.com/luminescence-dev/FduNav-Plugin-Calendar"
+    },
+    {
+      "id": "top.cpjinan.endfieldhud",
+      "name": "终末地 HUD",
+      "description": "终末地主题的 FduNav 桌面组件。",
+      "repo": "https://github.com/CPJiNan/FduNav-Plugin-EndfieldHUD"
+    },
+    {
+      "id": "local.fdunav.wallpaper",
+      "name": "映景壁纸",
+      "description": "用本地图片或静音视频铺满窗口，支持轮换和透明度调节。整窗主题可嵌入已启用的设置扩展。",
+      "repo": "https://github.com/kgwdonkey/FduNav-Plugin-Wallpaper"
+    },
+    {
+      "id": "local.fdunav.codex",
+      "name": "Codex 连接",
+      "description": "在「设置 → LLM」连接 Codex、使用自有 API Key 或关闭 LLM。支持主题配色，新版宿主可直接授权随包助手。",
+      "repo": "https://github.com/kgwdonkey/FduNav-Plugin-Codex"
+    },
+    {
+      "id": "org.fdunav.community.bluearchive",
+      "name": "蔚蓝校园 UI",
+      "description": "蔚蓝档案风格的 FduNav 整窗主题，提供底部导航、浅蓝设置面板和点击光效。",
+      "repo": "https://github.com/JackeryTU/FduNav-Plugin-BlueArchive"
+    },
+    {
+      "id": "com.github.narcissus.elearning",
+      "name": "作业助手",
+      "description": "查看 eLearning 待交作业，确认后提交文本或附件。",
+      "repo": "https://github.com/luminescence-dev/FduNav-Plugin-Elearning"
+    },
+    {
+      "id": "local.fdunav.tnoui",
+      "name": "新秩序 · 复旦校园",
+      "description": "TNO 风格整窗主题，含校园地图、可移动小窗和设置扩展。点击查询就餐指数时使用复旦统一身份访问校方门户。",
+      "repo": "https://github.com/kgwdonkey/FduNav-Plugin-TNOUI"
+    },
+    {
+      "id": "org.fdunav.wechat-activity",
+      "name": "复旦活动 · 微信整合",
+      "description": "浏览复旦大学相关微信公众号的当前可报名活动，包含简单的筛选功能",
+      "repo": "https://github.com/Hajxkdne/FduNav-Plugin-WechatActivity"
+    },
+    {
+      "id": "org.fdunav.icourse-notes",
+      "name": "iCourse 课堂笔记",
+      "description": "在 FduNav 中浏览复旦 iCourse 课程与讲次，OCR 课件截图并结合文字稿生成 Markdown 课堂笔记。",
+      "repo": "https://github.com/nomorename-1/FduNav-Plugin-ICourse"
+    }
+  ]
+}
