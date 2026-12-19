@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {describe, expect, it} from 'vitest'
-import {parsePluginManifest} from '../../FduNav-Desktop-main/src/main/plugin-manifest'
+import {parsePluginManifest} from '@host/src/main/plugin-manifest'
 
 const manifest = JSON.parse(readFileSync(fileURLToPath(new URL('../plugin.json', import.meta.url)), 'utf8'))
 

@@ -64,3 +64,28 @@ npm run build
 - OCR 结果只保存在内存（切换讲次/重开插件需重新识别，约 3–6 分钟/99 页）。
 - v1 不做课表联动。
 - iCourse 接口为平台内部接口，字段变化需要同步调整 `src/api/parse.ts`。
+## 安装
+
+- 从插件市场安装（上架后）：FduNav → 设置 → 插件 → 市场 → iCourse 课堂笔记。
+- 本机安装：`npm run build` 后，在 FduNav 插件管理选择「从文件夹安装」`dist/`，或 `npm run package` 生成 `package.zip` 后「从压缩包安装」。
+
+## 构建与自检
+
+```bash
+npm install
+npm run typecheck
+npm run test
+npm run build
+npm run package    # 生成 package.zip（zip 根 = dist 根）
+npm run selfcheck  # 上架标准自检（manifest / 资源 / zip 结构 / 体积）
+```
+
+构建需要宿主源码：把 `FduNav-Desktop` 克隆到插件目录的上级目录（`../FduNav-Desktop`），或设置环境变量 `FDUNAV_HOST`（本机也兼容 `../FduNav-Desktop-main`）。
+
+## 许可证
+
+AGPL-3.0（见 [LICENSE](./LICENSE)）。
+
+## 发布检查
+
+见 [docs/market-checklist.md](./docs/market-checklist.md)。

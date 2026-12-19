@@ -19,7 +19,12 @@
     ],
     "paths": {
       "@fdunav/sdk": [
+        "../FduNav-Desktop/src/plugin-sdk/index.ts",
         "../FduNav-Desktop-main/src/plugin-sdk/index.ts"
+      ],
+      "@host/*": [
+        "../FduNav-Desktop/*",
+        "../FduNav-Desktop-main/*"
       ]
     }
   },
