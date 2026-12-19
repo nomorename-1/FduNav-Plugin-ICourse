@@ -2,12 +2,13 @@ import type {PluginClient} from '@fdunav/sdk'
 
 export interface VideoSettings {
     enabled: boolean
+    vision: boolean
     intervalSec: number
     width: number
     maxFrames: number
 }
 
-export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, intervalSec: 20, width: 1280, maxFrames: 120}
+export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, vision: false, intervalSec: 20, width: 1280, maxFrames: 120}
 
 export function normalizeVideoSettings(value: unknown): VideoSettings {
     const raw = (value && typeof value === 'object' ? value : {}) as Partial<VideoSettings>
@@ -16,6 +17,7 @@ export function normalizeVideoSettings(value: unknown): VideoSettings {
     const maxFrames = Number(raw.maxFrames)
     return {
         enabled: raw.enabled === true,
+        vision: raw.vision === true,
         intervalSec: Number.isFinite(interval) && interval >= 5 && interval <= 120 ? Math.round(interval) : VIDEO_DEFAULTS.intervalSec,
         width: width === 640 || width === 960 || width === 1280 ? width : VIDEO_DEFAULTS.width,
         maxFrames: Number.isFinite(maxFrames) && maxFrames >= 10 && maxFrames <= 400 ? Math.round(maxFrames) : VIDEO_DEFAULTS.maxFrames
@@ -35,6 +37,7 @@ export interface Settings {
 export interface StoredVideoOcr {
     version: number
     url: string
+    mode: string
     texts: Record<string, string>
 }
 
@@ -100,15 +103,15 @@ export async function loadOcr(client: PluginClient, courseId: string, lectureId:
     return stored.texts
 }
 
-export async function loadVideoOcr(client: PluginClient, courseId: string, lectureId: string, url: string): Promise<Record<string, string> | null> {
+export async function loadVideoOcr(client: PluginClient, courseId: string, lectureId: string, url: string, mode: string): Promise<Record<string, string> | null> {
     const stored = await client.storage.get<StoredVideoOcr>(videoKey(courseId, lectureId))
-    if (!stored || stored.version !== OCR_VERSION || stored.url !== url || !stored.texts || typeof stored.texts !== 'object') return null
+    if (!stored || stored.version !== OCR_VERSION || stored.url !== url || stored.mode !== mode || !stored.texts || typeof stored.texts !== 'object') return null
     return stored.texts
 }
 
-export async function saveVideoOcr(client: PluginClient, courseId: string, lectureId: string, url: string, texts: Record<string, string>): Promise<void> {
+export async function saveVideoOcr(client: PluginClient, courseId: string, lectureId: string, url: string, mode: string, texts: Record<string, string>): Promise<void> {
     const key = videoKey(courseId, lectureId)
-    await client.storage.set(key, {version: OCR_VERSION, url, texts} satisfies StoredVideoOcr)
+    await client.storage.set(key, {version: OCR_VERSION, url, mode, texts} satisfies StoredVideoOcr)
     const index = (await client.storage.get<string[]>(VIDEO_INDEX_KEY)) ?? []
     const next = [key, ...index.filter(item => item !== key)]
     for (const stale of next.slice(VIDEO_CACHE_LIMIT)) await client.storage.delete(stale)

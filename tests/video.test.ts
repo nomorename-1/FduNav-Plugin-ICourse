@@ -2,6 +2,7 @@ import {describe, expect, it} from 'vitest'
 import {sampleTimes} from '../src/notes/video'
 import {normalizeVideoSettings, VIDEO_DEFAULTS} from '../src/store'
 import {combineMaterial} from '../src/notes/material'
+import {buildVisionMessages} from '../src/notes/vision'
 
 describe('sampleTimes', () => {
     it('samples from half a step and caps at maxFrames', () => {
@@ -18,8 +19,8 @@ describe('sampleTimes', () => {
 describe('normalizeVideoSettings', () => {
     it('keeps valid values and falls back to defaults for invalid ones', () => {
         expect(normalizeVideoSettings(undefined)).toEqual(VIDEO_DEFAULTS)
-        expect(normalizeVideoSettings({enabled: true, intervalSec: 30, width: 960, maxFrames: 50}))
-            .toEqual({enabled: true, intervalSec: 30, width: 960, maxFrames: 50})
+        expect(normalizeVideoSettings({enabled: true, vision: true, intervalSec: 30, width: 960, maxFrames: 50}))
+            .toEqual({enabled: true, vision: true, intervalSec: 30, width: 960, maxFrames: 50})
         expect(normalizeVideoSettings({enabled: 'yes', intervalSec: 1, width: 111, maxFrames: 9999}))
             .toEqual(VIDEO_DEFAULTS)
     })
@@ -30,5 +31,17 @@ describe('video frame material', () => {
         const slides = [{order: 1, seconds: 90, at: '01:30', imageUrl: 'video:90', text: '注意力机制', label: '视频帧 01:30'}]
         const material = combineMaterial(slides, {}, [])
         expect(material?.segments[0].text).toBe('【视频帧 01:30】注意力机制')
+    })
+})
+describe('vision messages', () => {
+    it('sends the frame as a data-url image part with a text context', () => {
+        const messages = buildVisionMessages('data:image/jpeg;base64,AAAA', '第 1 帧')
+        expect(messages[0].role).toBe('system')
+        const content = messages[1].content
+        expect(Array.isArray(content)).toBe(true)
+        if (Array.isArray(content)) {
+            expect(content[0]).toEqual({type: 'text', text: '第 1 帧'})
+            expect(content[1]).toEqual({type: 'image_url', image_url: {url: 'data:image/jpeg;base64,AAAA'}})
+        }
     })
 })

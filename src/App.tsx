@@ -8,6 +8,7 @@ import {classifyCourse} from './notes/classify'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
 import {captureKeyframes} from './notes/video'
+import {readFrameWithVision} from './notes/vision'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -368,7 +369,8 @@ export default function App({client}: {client: PluginClient}) {
                     }
                     const videoUrl = info.videoUrl
                     if (!videoUrl) throw new Error('该讲次没有可用的视频地址')
-                    const cached = await loadVideoOcr(client, course.id, lecture.id, videoUrl)
+                    const videoMode = videoSettings.vision ? 'vision' : 'ocr'
+                    const cached = await loadVideoOcr(client, course.id, lecture.id, videoUrl, videoMode)
                     if (cached && Object.keys(cached).length > 0) {
                         videoSlides = Object.entries(cached).map(([key, text], index) => {
                             const seconds = Number(key)
@@ -402,22 +404,48 @@ export default function App({client}: {client: PluginClient}) {
                             label: `视频帧 ${clock(frame.seconds)}`
                         }))
                         const texts: Record<string, string> = {}
-                        const ocrStart = Date.now()
-                        await ocrSlides(pseudo, {
-                            signal: controller.signal,
-                            loadImage: async slide => slide.imageUrl,
-                            onProgress: info3 => {
-                                if (!mounted.current) return
-                                mark()
-                                const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
-                                if (done > 0) setEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
-                                setProgress({label: `识别关键帧文字 ${Math.min(pseudo.length, info3.index)}/${pseudo.length}…`, percent: 20 + done / Math.max(1, pseudo.length) * 25})
-                            },
-                            onSlideText: (slide, text) => {
-                                texts[String(slide.seconds ?? 0)] = text
+                        if (videoSettings.vision) {
+                            const visionStart = Date.now()
+                            let nextIndex = 0
+                            let finished = 0
+                            const worker = async () => {
+                                while (true) {
+                                    const index = nextIndex++
+                                    if (index >= pseudo.length) return
+                                    controller.signal.throwIfAborted()
+                                    const slide = pseudo[index]
+                                    const seconds = slide.seconds ?? 0
+                                    const context = `第 ${index + 1}/${pseudo.length} 帧（时间 ${clock(seconds)}）。请转写画面中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
+                                    const text = await readFrameWithVision(client, slide.imageUrl, context, controller.signal)
+                                    texts[String(seconds)] = text
+                                    finished++
+                                    if (mounted.current) {
+                                        mark()
+                                        const per = (Date.now() - visionStart) / Math.max(1, finished)
+                                        setEta(estimateRemaining(per, finished, pseudo.length))
+                                        setProgress({label: `视觉识别关键帧 ${finished}/${pseudo.length}…`, percent: 20 + finished / Math.max(1, pseudo.length) * 25})
+                                    }
+                                }
                             }
-                        })
-                        await saveVideoOcr(client, course.id, lecture.id, videoUrl, texts)
+                            await Promise.all([worker(), worker()])
+                        } else {
+                            const ocrStart = Date.now()
+                            await ocrSlides(pseudo, {
+                                signal: controller.signal,
+                                loadImage: async slide => slide.imageUrl,
+                                onProgress: info3 => {
+                                    if (!mounted.current) return
+                                    mark()
+                                    const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
+                                    if (done > 0) setEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
+                                    setProgress({label: `识别关键帧文字 ${Math.min(pseudo.length, info3.index)}/${pseudo.length}…`, percent: 20 + done / Math.max(1, pseudo.length) * 25})
+                                },
+                                onSlideText: (slide, text) => {
+                                    texts[String(slide.seconds ?? 0)] = text
+                                }
+                            })
+                        }
+                        await saveVideoOcr(client, course.id, lecture.id, videoUrl, videoSettings.vision ? 'vision' : 'ocr', texts)
                         videoSlides = pseudo.map(slide => ({...slide, text: texts[String(slide.seconds ?? 0)] ?? ''}))
                     }
                 } catch (error) {
@@ -695,6 +723,11 @@ export default function App({client}: {client: PluginClient}) {
                                    disabled={typeof client.media?.open !== 'function'}
                                    onChange={event => setVideoDraft(prev => ({...prev, enabled: event.target.checked}))}/>
                             <span>视频抽帧模式（实验）{typeof client.media?.open === 'function' ? '' : ' · 当前宿主未提供媒体访问能力'}</span>
+                        </label>
+                        <label className="setting-row">
+                            <input type="checkbox" checked={videoDraft.vision} disabled={!videoDraft.enabled}
+                                   onChange={event => setVideoDraft(prev => ({...prev, vision: event.target.checked}))}/>
+                            <span>视觉模型识别（实验）：视频关键帧不走 OCR，改由宿主模型看图转写（需宿主支持图片输入）</span>
                         </label>
                         <label className="setting-row">
                             <span>采样间隔（秒）</span>
