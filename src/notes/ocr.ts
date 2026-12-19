@@ -11,7 +11,7 @@ export interface OcrProgress {
 export interface OcrOptions {
     loadImage: (slide: PptSlide) => Promise<string>
     onProgress?: (info: OcrProgress) => void
-    onSlideText?: (slide: PptSlide, text: string) => void
+    onSlideText?: (slide: PptSlide, text: string, confidence?: number) => void
     onSkipped?: (slide: PptSlide, reason: string) => void
     signal?: AbortSignal
 }
@@ -142,10 +142,11 @@ export async function ocrSlides(slides: PptSlide[], options: OcrOptions): Promis
                 continue
             }
             const text = cleanOcrText(recognized.data.text || '')
+            const confidence = typeof recognized.data.confidence === 'number' ? recognized.data.confidence : undefined
             seen.set(image, text)
             if (hash !== null) seenHashes.push({hash, text})
             if (text) result[slide.imageUrl] = text
-            options.onSlideText?.(slide, text)
+            options.onSlideText?.(slide, text, confidence)
             options.onProgress?.({index: index + 1, count: slides.length, done: true})
         }
         return result

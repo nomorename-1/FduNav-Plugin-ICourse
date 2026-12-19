@@ -1,23 +1,31 @@
 import type {PluginClient} from '@fdunav/sdk'
 
+export type VideoMode = 'auto' | 'ocr' | 'vision'
+export type VisionScope = 'board' | 'full'
+
 export interface VideoSettings {
     enabled: boolean
-    vision: boolean
+    mode: VideoMode
+    scope: VisionScope
     intervalSec: number
     width: number
     maxFrames: number
 }
 
-export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, vision: false, intervalSec: 20, width: 1280, maxFrames: 120}
+export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, mode: 'auto', scope: 'board', intervalSec: 20, width: 1280, maxFrames: 60}
 
 export function normalizeVideoSettings(value: unknown): VideoSettings {
-    const raw = (value && typeof value === 'object' ? value : {}) as Partial<VideoSettings>
+    const raw = (value && typeof value === 'object' ? value : {}) as Partial<VideoSettings> & {vision?: boolean}
     const interval = Number(raw.intervalSec)
     const width = Number(raw.width)
     const maxFrames = Number(raw.maxFrames)
+    const mode: VideoMode = raw.mode === 'ocr' || raw.mode === 'vision' || raw.mode === 'auto'
+        ? raw.mode
+        : (typeof raw.vision === 'boolean' ? (raw.vision ? 'vision' : 'ocr') : VIDEO_DEFAULTS.mode)
     return {
         enabled: raw.enabled === true,
-        vision: raw.vision === true,
+        mode,
+        scope: raw.scope === 'board' || raw.scope === 'full' ? raw.scope : VIDEO_DEFAULTS.scope,
         intervalSec: Number.isFinite(interval) && interval >= 5 && interval <= 120 ? Math.round(interval) : VIDEO_DEFAULTS.intervalSec,
         width: width === 640 || width === 960 || width === 1280 ? width : VIDEO_DEFAULTS.width,
         maxFrames: Number.isFinite(maxFrames) && maxFrames >= 10 && maxFrames <= 400 ? Math.round(maxFrames) : VIDEO_DEFAULTS.maxFrames
@@ -31,6 +39,7 @@ export interface Settings {
     lastOcrMsPerSlide?: number
     lastChunkMs?: number
     lastFinalMs?: number
+    lastChunkCount?: number
     video?: VideoSettings
 }
 

@@ -13,6 +13,25 @@ export interface CaptureOptions {
     signal?: AbortSignal
 }
 
+export const BOARD_CROP_RATIO = 0.7
+
+export async function cropBoardFrame(dataUrl: string): Promise<string> {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image()
+        img.onload = () => resolve(img)
+        img.onerror = () => reject(new Error('帧图片解码失败'))
+        img.src = dataUrl
+    })
+    const height = Math.max(1, Math.round(image.naturalHeight * BOARD_CROP_RATIO))
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) return dataUrl
+    context.drawImage(image, 0, 0, image.naturalWidth, height, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.85)
+}
+
 export function sampleTimes(duration: number, intervalSec: number, maxFrames: number): number[] {
     if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(intervalSec) || intervalSec <= 0 || maxFrames <= 0) return []
     const step = Math.max(0.5, intervalSec, duration / maxFrames)
