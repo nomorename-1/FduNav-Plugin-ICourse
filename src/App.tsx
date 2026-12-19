@@ -4,6 +4,7 @@ import {createIcourseApi, explainError, findTerms, ICOURSE_ORIGIN, livingroomUrl
 import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, TranscriptSegment} from './api/types'
 import {runProbe, type ProbeStep} from './api/probe'
 import {generateNotes, type NotePhase} from './notes/generate'
+import {classifyCourse} from './notes/classify'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
 import Markdown from 'react-markdown'
@@ -429,6 +430,11 @@ export default function App({client}: {client: PluginClient}) {
             let mergeStart = 0
             let finalStart = 0
             const tailEstimate = settingsRef.current.lastFinalMs ?? 40000
+            const classification = classifyCourse({
+                title: detail?.title ?? course.title,
+                college: detail?.department ?? course.department,
+                code: detail?.code
+            })
             const markdown = await generateNotes(lecture.title, material.segments, client.llm, {
                 signal: controller.signal,
                 onProgress: info => {
@@ -470,7 +476,7 @@ export default function App({client}: {client: PluginClient}) {
                 onOutline: (index, outline) => {
                     if (mounted.current) setOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
                 }
-            })
+            }, classification)
             if (partialTimer.current !== null) {
                 window.clearTimeout(partialTimer.current)
                 partialTimer.current = null
@@ -500,7 +506,8 @@ export default function App({client}: {client: PluginClient}) {
                 setNote(stored)
                 setProgress({label: '完成', percent: 100})
                 const label = material.source === 'mixed' ? '课件文字 + 文字稿' : material.source === 'ppt' ? '课件文字' : '文字稿'
-                setNoteMessage(`已用${label}生成并保存${skippedSlides > 0 ? `（跳过 ${skippedSlides} 页读取失败的课件）` : ''}`)
+                const strategyNote = classification.college ? `${classification.family}·${classification.college}` : `${classification.family}类`
+                setNoteMessage(`已用${label}生成并保存（分类：${strategyNote}）${skippedSlides > 0 ? `（跳过 ${skippedSlides} 页读取失败的课件）` : ''}`)
             }
         } catch (error) {
             if (!mounted.current) return

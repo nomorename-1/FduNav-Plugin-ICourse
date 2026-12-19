@@ -2,6 +2,7 @@ import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from './chunk'
 import type {MaterialSegment} from './material'
 import {detectNoteLanguage, mapMessages, mergeMessages, reduceMessages} from './prompts'
+import type {CourseClassification} from './classify'
 
 export interface LlmLike {
     stream(input: {requestId: string; messages: PluginLlmMessage[]}, onDelta: (text: string) => void): Promise<string>
@@ -72,7 +73,8 @@ async function callStream(
 }
 
 export async function generateNotes(
-    title: string, segments: MaterialSegment[], llm: LlmLike, callbacks: GenerateCallbacks = {}
+    title: string, segments: MaterialSegment[], llm: LlmLike, callbacks: GenerateCallbacks = {},
+    classification?: CourseClassification
 ): Promise<string> {
     const chunks = chunkSegments(segments)
     if (!chunks.length) throw new Error('没有可用于生成笔记的素材')
@@ -82,7 +84,7 @@ export async function generateNotes(
     for (let index = 0; index < chunks.length; index++) {
         callbacks.signal?.throwIfAborted()
         callbacks.onProgress?.({phase: 'map', index: index + 1, count: chunks.length})
-        const outline = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang), callbacks)
+        const outline = await callStream(llm, mapMessages(index + 1, chunks.length, chunks[index], title, lang, classification), callbacks)
         outlines.push(outline)
         callbacks.onOutline?.(index + 1, outline)
     }
@@ -96,11 +98,11 @@ export async function generateNotes(
         for (let index = 0; index < batches.length; index++) {
             callbacks.signal?.throwIfAborted()
             callbacks.onProgress?.({phase: 'merge', index: index + 1, count: batches.length})
-            merged.push(await callStream(llm, mergeMessages(title, batches[index], lang), callbacks))
+            merged.push(await callStream(llm, mergeMessages(title, batches[index], lang, classification), callbacks))
         }
         parts = merged
     }
 
     callbacks.onProgress?.({phase: 'final', index: 1, count: 1})
-    return await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang), callbacks)
+    return await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang, classification), callbacks)
 }

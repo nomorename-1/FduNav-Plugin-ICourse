@@ -36,6 +36,8 @@ export interface CourseListPage {
 export interface CourseDetail {
     title: string
     teacher: string
+    code?: string
+    department?: string
     lectures: IcourseLecture[]
 }
 

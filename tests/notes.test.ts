@@ -102,7 +102,8 @@ describe('prompts', () => {
         const map = mapMessages(1, 2, '素材', '讲次').map(item => item.content).join('\n')
         expect(map).toContain('课件第 N 页')
         expect(map).toContain('LaTeX')
-        const reduce = reduceMessages('讲次', '提纲').map(item => item.content).join('\n')
+        const li = {family: '理' as const, college: '数学科学学院', politics: false, basis: '', confident: true}
+        const reduce = reduceMessages('讲次', '提纲', 'zh', li).map(item => item.content).join('\n')
         expect(reduce).toContain('定理与公式')
         expect(reduce).toContain('推导')
     })
@@ -231,7 +232,7 @@ describe('English lecture prompts', () => {
 
     it('keeps the Chinese prompt for Chinese lectures', () => {
         const reduce = reduceMessages('讲次', '提纲').map(item => item.content).join('\n')
-        expect(reduce).toContain('定理与公式')
+        expect(reduce).toContain('本节速览')
         expect(reduce).not.toContain('New Words')
     })
 

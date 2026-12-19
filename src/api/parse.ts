@@ -90,6 +90,8 @@ export function parseCourseDetail(value: unknown): CourseDetail {
     const data = isRec(env.data) ? env.data : env
     const teacher = text(data.realname ?? data.teacher).trim()
     const title = text(data.title).trim()
+    const code = text(data.course_code).trim()
+    const department = text(data.kkxy_name ?? data.structure_name).trim()
     const lectures: IcourseLecture[] = []
     const seen = new Set<string>()
     const tree = data.sub_list
@@ -122,7 +124,13 @@ export function parseCourseDetail(value: unknown): CourseDetail {
         }
     }
     lectures.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
-    return {title, teacher, lectures}
+    return {
+        title,
+        teacher,
+        ...(code ? {code} : {}),
+        ...(department ? {department} : {}),
+        lectures
+    }
 }
 
 export function parseSubInfo(value: unknown): SubInfo {
