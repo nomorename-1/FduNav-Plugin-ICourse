@@ -173,7 +173,7 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
             {role: 'system', content: EN_REDUCE_SYSTEM},
             {
                 role: 'user',
-                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 6-10 bullets, one short sentence each. Total readable text must be at most 800 characters. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
+                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 6-10 bullets, one short sentence each. Total readable text must be at most 800 characters; aim for 600-800 characters when the material allows, keeping key formulas and examples. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
             }
         ]
     }
@@ -182,7 +182,7 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
             {role: 'system', content: REDUCE_SYSTEM},
             {
                 role: 'user',
-                content: `课程讲次：${title}\n下面是按时间顺序的各段提纲（快速要点模式）。请输出一份**要点清单**（Markdown，最多 2 个小节）：\n- 只保留最重要的要点（4–8 条），每条一句话；\n- 可读文字总数 ≤ 800 字；\n- 不要写长段落、不要来源标注、不要时间轴、不要自测题；\n- 公式用 LaTeX（$...$）。\n\n---\n${outline}`
+                content: `课程讲次：${title}\n下面是按时间顺序的各段提纲（快速要点模式）。请输出一份**要点清单**（Markdown，最多 2 个小节）：\n- 只保留最重要的要点（4–8 条），每条一句话；\n- 可读文字总数 ≤ 800 字，尽量写满 600–800 字（素材够多时），保留关键公式与例子；\n- 不要写长段落、不要来源标注、不要时间轴、不要自测题；\n- 公式用 LaTeX（$...$）。\n\n---\n${outline}`
             }
         ]
     }
