@@ -20,6 +20,25 @@ import {loadNote, loadOcr, loadSettings, loadVideoOcr, normalizeVideoSettings, s
 type DetailTab = 'transcript' | 'ppt' | 'note'
 type TopTab = 'browse' | 'probe'
 
+interface TaskDef {
+    key: string
+    title: string
+    weight: number
+}
+
+interface TaskState {
+    index: number
+    total: number
+    key: string
+    title: string
+    percent: number
+    detail: string
+    next: string
+    weight: number
+    doneWeight: number
+    totalWeight: number
+}
+
 const MAX_SLIDE_IMAGES = 60
 const MAX_OCR_SLIDES = 200
 
@@ -64,7 +83,7 @@ export default function App({client}: {client: PluginClient}) {
     const [dirty, setDirty] = useState(false)
     const [noteMessage, setNoteMessage] = useState('')
     const [generating, setGenerating] = useState(false)
-    const [progress, setProgress] = useState<{label: string; percent: number} | null>(null)
+    const [task, setTask] = useState<TaskState | null>(null)
     const [outlines, setOutlines] = useState<string[]>([])
     const [ocrText, setOcrText] = useState<Record<string, string>>({})
     const [ocrComplete, setOcrComplete] = useState(false)
@@ -77,6 +96,9 @@ export default function App({client}: {client: PluginClient}) {
     const [videoDraft, setVideoDraft] = useState<VideoSettings>(VIDEO_DEFAULTS)
     const abortRef = useRef<AbortController | null>(null)
     const partialRef = useRef('')
+    const queueRef = useRef<TaskDef[]>([])
+    const taskKeyRef = useRef('')
+    const taskPercentRef = useRef(0)
     const partialTimer = useRef<number | null>(null)
     const mounted = useRef(true)
     const settingsRef = useRef<Settings>({})
@@ -106,6 +128,38 @@ export default function App({client}: {client: PluginClient}) {
         settingsRef.current = next
         setSettings(next)
         void saveSettings(client, next).catch(() => undefined)
+    }
+
+    function enterTask(key: string) {
+        const list = queueRef.current
+        let position = list.findIndex(item => item.key === key)
+        if (position < 0) {
+            list.push({key, title: key, weight: 1})
+            position = list.length - 1
+        }
+        taskKeyRef.current = key
+        taskPercentRef.current = 0
+        const totalWeight = list.reduce((sum, item) => sum + item.weight, 0)
+        const doneWeight = list.slice(0, position).reduce((sum, item) => sum + item.weight, 0)
+        setTask({
+            index: position + 1, total: list.length, key, title: list[position].title, percent: 0, detail: '',
+            next: list[position + 1]?.title ?? '', weight: list[position].weight, doneWeight, totalWeight
+        })
+    }
+
+    function ensureTask(key: string) {
+        if (taskKeyRef.current !== key) enterTask(key)
+    }
+
+    function reportTask(percent: number, detail = '') {
+        const next = Math.max(taskPercentRef.current, Math.min(100, percent))
+        taskPercentRef.current = next
+        setTask(prev => prev ? {...prev, percent: next, detail} : prev)
+    }
+
+    async function settleTask() {
+        reportTask(100)
+        await new Promise(resolve => window.setTimeout(resolve, 140))
     }
 
     async function loadMyCourses(base: Settings = settings) {
@@ -194,7 +248,7 @@ export default function App({client}: {client: PluginClient}) {
         setOcrText({})
         setOcrComplete(false)
         setOutlines([])
-        setProgress(null)
+        setTask(null)
         setEta(null)
         setNote(null)
         setDraft('')
@@ -235,7 +289,7 @@ export default function App({client}: {client: PluginClient}) {
         setDirty(false)
         setNoteMessage('')
         setGenerateError('')
-        setProgress(null)
+        setTask(null)
         setOutlines([])
         setOcrText({})
         setOcrComplete(false)
@@ -328,7 +382,18 @@ export default function App({client}: {client: PluginClient}) {
         setGenerateError('')
         setNoteMessage('')
         setOutlines([])
-        setProgress({label: '准备素材…', percent: 2})
+        const videoSettings = normalizeVideoSettings(settingsRef.current.video)
+        const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
+        queueRef.current = [
+            {key: 'prepare', title: '读取素材', weight: 1},
+            ...(videoCapable ? [{key: 'capture', title: '取关键帧', weight: 8}] : []),
+            {key: 'recognize', title: '识别文字', weight: 50},
+            {key: 'draft', title: '提炼要点', weight: 30},
+            {key: 'merge', title: '合并提纲', weight: 3},
+            {key: 'final', title: '生成最终笔记', weight: 18}
+        ]
+        enterTask('prepare')
+        reportTask(10)
         setElapsed(0)
         const startedAt = Date.now()
         const mark = () => {
@@ -357,10 +422,12 @@ export default function App({client}: {client: PluginClient}) {
                 }
             }
 
-            const videoSettings = normalizeVideoSettings(settingsRef.current.video)
+            await settleTask()
+            if (videoCapable) enterTask('capture')
+            else enterTask('recognize')
             let videoSlides: PptSlide[] | null = null
             let videoNote = ''
-            if (videoSettings.enabled && typeof client.media?.open === 'function') {
+            if (videoCapable) {
                 try {
                     let info = subInfo
                     if (!info) {
@@ -381,9 +448,9 @@ export default function App({client}: {client: PluginClient}) {
                         })
                         videoNote = ''
                     } else {
-                        if (mounted.current) setProgress({label: '打开视频…', percent: 3})
+                        if (mounted.current) reportTask(2, '打开视频…')
                         const opened = await client.media.open({url: videoUrl, auth: 'fudan-uis'})
-                        if (mounted.current) setProgress({label: '取关键帧…', percent: 4})
+                        if (mounted.current) reportTask(5)
                         const captureStart = Date.now()
                         const frames = await captureKeyframes(opened.src, {
                             intervalSec: videoSettings.intervalSec,
@@ -395,7 +462,7 @@ export default function App({client}: {client: PluginClient}) {
                                 mark()
                                 const done = Math.max(0, info2.index - 1)
                                 if (done > 0) setEta(estimateRemaining((Date.now() - captureStart) / done, done, info2.count))
-                                setProgress({label: `取关键帧 ${info2.index}/${info2.count}…`, percent: 4 + done / Math.max(1, info2.count) * 16})
+                                reportTask(done / Math.max(1, info2.count) * 100, `第 ${info2.index}/${info2.count} 个采样点`)
                             }
                         })
                         if (!frames.length) throw new Error('没有取到关键帧')
@@ -403,6 +470,8 @@ export default function App({client}: {client: PluginClient}) {
                             order: index + 1, seconds: frame.seconds, at: clock(frame.seconds), imageUrl: frame.dataUrl,
                             label: `视频帧 ${clock(frame.seconds)}`
                         }))
+                        await settleTask()
+                        enterTask('recognize')
                         const texts: Record<string, string> = {}
                         if (videoSettings.vision) {
                             const visionStart = Date.now()
@@ -423,7 +492,7 @@ export default function App({client}: {client: PluginClient}) {
                                         mark()
                                         const per = (Date.now() - visionStart) / Math.max(1, finished)
                                         setEta(estimateRemaining(per, finished, pseudo.length))
-                                        setProgress({label: `视觉识别关键帧 ${finished}/${pseudo.length}…`, percent: 20 + finished / Math.max(1, pseudo.length) * 25})
+                                        reportTask(finished / Math.max(1, pseudo.length) * 100, `视觉模型 · ${finished}/${pseudo.length} 帧`)
                                     }
                                 }
                             }
@@ -438,7 +507,7 @@ export default function App({client}: {client: PluginClient}) {
                                     mark()
                                     const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
                                     if (done > 0) setEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
-                                    setProgress({label: `识别关键帧文字 ${Math.min(pseudo.length, info3.index)}/${pseudo.length}…`, percent: 20 + done / Math.max(1, pseudo.length) * 25})
+                                    reportTask(done / Math.max(1, pseudo.length) * 100, `OCR · ${Math.min(pseudo.length, info3.index)}/${pseudo.length} 帧`)
                                 },
                                 onSlideText: (slide, text) => {
                                     texts[String(slide.seconds ?? 0)] = text
@@ -447,11 +516,13 @@ export default function App({client}: {client: PluginClient}) {
                         }
                         await saveVideoOcr(client, course.id, lecture.id, videoUrl, videoSettings.vision ? 'vision' : 'ocr', texts)
                         videoSlides = pseudo.map(slide => ({...slide, text: texts[String(slide.seconds ?? 0)] ?? ''}))
+                        await settleTask()
                     }
                 } catch (error) {
                     if (controller.signal.aborted) throw error
                     videoSlides = null
                     videoNote = `视频抽帧失败，已回退课件截图：${explainError(error)}`
+                    enterTask('recognize')
                 }
             }
             let ocrMsPerSlide: number | null = null
@@ -487,6 +558,7 @@ export default function App({client}: {client: PluginClient}) {
                 const sampleNote = sampled ? ` · 已从 ${slideList.length} 页均匀抽样` : ''
                 const localOcr: Record<string, string> = {...ocrTexts}
                 if (pending.length > 0) {
+                    ensureTask('recognize')
                     const ocrStart = Date.now()
                     setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
                     await ocrSlides(pending, {
@@ -506,8 +578,7 @@ export default function App({client}: {client: PluginClient}) {
                             if (!mounted.current) return
                             mark()
                             const done = offset + (info.done ? info.index : Math.max(0, info.index - 1))
-                            const percent = Math.min(45, 5 + done / Math.max(1, total) * 40)
-                            setProgress({label: `识别课件文字（OCR）${Math.min(total, offset + info.index)}/${total}…${sampleNote}`, percent})
+                            reportTask(done / Math.max(1, total) * 100, `OCR · ${Math.min(total, offset + info.index)}/${total} 页${sampleNote}`)
                             const fresh = info.done ? info.index : Math.max(0, info.index - 1)
                             if (fresh > 0) {
                                 ocrMsPerSlide = (Date.now() - ocrStart) / fresh
@@ -524,6 +595,7 @@ export default function App({client}: {client: PluginClient}) {
                         }
                     })
                 }
+                await settleTask()
                 ocrTexts = localOcr
                 if (mounted.current) setOcrComplete(true)
                 const byOrder: Record<string, string> = {}
@@ -555,29 +627,33 @@ export default function App({client}: {client: PluginClient}) {
                     if (!mounted.current) return
                     mark()
                     if (info.phase === 'map') {
+                        ensureTask('draft')
                         if (mapStart === 0) mapStart = Date.now()
                         const completed = info.index - 1
                         if (completed > 0) chunkMs = (Date.now() - mapStart) / completed
                         const perChunk = chunkMs ?? settingsRef.current.lastChunkMs ?? 15000
                         setEta(estimateRemaining(perChunk, completed, info.count, tailEstimate))
-                        setProgress({label: `第 ${info.index}/${info.count} 段：提炼要点…`, percent: 45 + completed / Math.max(1, info.count) * 30})
+                        reportTask(completed / Math.max(1, info.count) * 100, `第 ${info.index}/${info.count} 段`)
                     } else if (info.phase === 'merge') {
+                        ensureTask('merge')
                         if (mergeStart === 0) mergeStart = Date.now()
                         const completed = info.index - 1
                         const perMerge = completed > 0 ? (Date.now() - mergeStart) / completed : (chunkMs ?? settingsRef.current.lastChunkMs ?? 15000)
                         setEta(estimateRemaining(perMerge, completed, info.count, tailEstimate))
-                        setProgress({label: `合并提纲 ${info.index}/${info.count}…`, percent: 75 + completed / Math.max(1, info.count) * 10})
+                        reportTask(completed / Math.max(1, info.count) * 100, `第 ${info.index}/${info.count} 段`)
                     } else {
                         if (finalStart === 0) finalStart = Date.now()
+                        ensureTask('final')
                         setNoteView('preview')
                         setEta(null)
-                        setProgress({label: '生成最终笔记…', percent: 86})
+                        reportTask(5, '生成中…')
                     }
                 },
                 onPartial: text => {
                     if (phase === 'final' && mounted.current) {
                         partialRef.current = text
                         mark()
+                        reportTask(Math.min(96, 5 + (Date.now() - finalStart) / Math.max(1000, settingsRef.current.lastFinalMs ?? 40000) * 90), `已写 ${text.length} 字`)
                         if (partialTimer.current === null) {
                             partialTimer.current = window.setTimeout(() => {
                                 partialTimer.current = null
@@ -617,7 +693,7 @@ export default function App({client}: {client: PluginClient}) {
             }
             if (mounted.current) {
                 setNote(stored)
-                setProgress({label: '完成', percent: 100})
+                reportTask(100, '完成')
                 const visual = videoSlides ? '视频关键帧' : '课件文字'
                 const label = material.source === 'mixed' ? `${visual} + 文字稿` : material.source === 'ppt' ? visual : '文字稿'
                 const strategyNote = classification.college ? `${classification.family}·${classification.college}` : `${classification.family}类`
@@ -626,10 +702,8 @@ export default function App({client}: {client: PluginClient}) {
             }
         } catch (error) {
             if (!mounted.current) return
-            if (controller.signal.aborted) {
-                setProgress(null)
-                setEta(null)
-            }
+            setTask(null)
+            setEta(null)
             setGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
         } finally {
             if (partialTimer.current !== null) {
@@ -700,6 +774,8 @@ export default function App({client}: {client: PluginClient}) {
     }, [courses, filter])
 
     const transcriptVisible = transcript ? (showAllTranscript ? transcript : transcript.slice(0, 200)) : []
+    const overall = task ? (task.doneWeight + task.weight * task.percent / 100) / Math.max(1, task.totalWeight) : 0
+    const totalRemaining = task && overall > 0.004 && elapsed >= 2 ? Math.round(elapsed * 1000 * (1 - overall) / overall) : null
 
     return (
         <div className="app">
@@ -886,10 +962,23 @@ export default function App({client}: {client: PluginClient}) {
                                                 <button className={noteView === 'edit' ? 'tag active' : 'tag'} onClick={() => setNoteView('edit')}>编辑</button>
                                             </span>
                                         </div>
-                                        {progress && (
-                                            <div className="progress">
-                                                <div className="progress-bar"><div className="progress-fill" style={{width: `${Math.round(progress.percent)}%`}} /></div>
-                                                <p className="hint">{progress.label}（{Math.round(progress.percent)}%）{generating ? ` · 已用 ${elapsed}s` : ''}{generating && eta !== null ? ` · 预计还需 ${formatEta(eta)}` : ''}</p>
+                                        {task && (
+                                            <div className="task-progress" role="status" aria-live="polite">
+                                                <div className="task-head">
+                                                    <span className="task-step">步骤 {task.index}/{task.total}</span>
+                                                    <span className="task-title">{task.title}</span>
+                                                    <span className="task-percent">{task.percent.toFixed(2)}%</span>
+                                                </div>
+                                                <div className="task-bar" aria-hidden="true">
+                                                    <div className="task-fill" key={task.index} style={{width: `${task.percent}%`}} />
+                                                </div>
+                                                <div className="task-meta">
+                                                    {task.detail && <span>{task.detail}</span>}
+                                                    <span>已用 {formatEta(elapsed * 1000) || '0 秒'}</span>
+                                                    {eta !== null && formatEta(eta) && <span>本步还需 {formatEta(eta)}</span>}
+                                                    {totalRemaining !== null && formatEta(totalRemaining) && <span><b>总共还需 {formatEta(totalRemaining)}</b></span>}
+                                                    {task.next && <span>下一步：{task.next}</span>}
+                                                </div>
                                             </div>
                                         )}
                                         {outlines.length > 0 && (
