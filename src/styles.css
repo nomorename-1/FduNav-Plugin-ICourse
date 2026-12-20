@@ -180,7 +180,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .lecture-row { display: flex; align-items: stretch; gap: 2px; }
 .lecture-row .item { flex: 1; min-width: 0; }
 .list .item.running-card { border: 2px solid var(--accent); }
-.lecture-state { border: 0; background: transparent; padding: 0 8px; cursor: pointer; flex: none; font-size: 12px; }
+.lecture-state { border: 0; background: transparent; padding: 0 8px; cursor: default; flex: none; font-size: 12px; }
 .lecture-state:disabled { cursor: default; }
 .lecture-state.none { color: var(--muted); }
 .lecture-state.done { color: var(--ok); }
@@ -188,3 +188,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .lecture-state.running { color: var(--accent); font-weight: 600; }
 .queue-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; color: var(--muted); }
 .queue-bar select { font: inherit; }
+.queue-float { position: fixed; right: 16px; bottom: 16px; z-index: 20; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.queue-float-toggle { border: 1px solid var(--line); background: var(--pane); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: 12px; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+.queue-float-panel { min-width: 240px; max-width: 360px; max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); padding: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, .2); }
+.queue-float-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; font-size: 12px; }
+.queue-float-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

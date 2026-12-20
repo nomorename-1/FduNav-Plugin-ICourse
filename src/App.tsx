@@ -25,6 +25,28 @@ type TopTab = 'browse' | 'probe'
 
 const noop = (..._args: unknown[]) => {}
 
+function guardedSetter<T>(setter: (value: T) => void, allowed: () => boolean): (value: T) => void {
+    return (value: T) => {
+        if (allowed()) setter(value)
+    }
+}
+
+function guardedCall<A extends unknown[]>(fn: (...args: A) => void, allowed: () => boolean): (...args: A) => void {
+    return (...args: A) => {
+        if (allowed()) fn(...args)
+    }
+}
+
+interface NoteQueueTask {
+    id: string
+    courseId: string
+    lectureId: string
+    course: IcourseCourse
+    lecture: IcourseLecture
+    detail: CourseDetail | null
+    status: 'queued' | 'running'
+}
+
 interface TaskDef {
     key: string
     title: string
@@ -90,9 +112,9 @@ export default function App({client}: {client: PluginClient}) {
     const [generating, setGenerating] = useState(false)
     const [task, setTask] = useState<TaskState | null>(null)
     const [outlines, setOutlines] = useState<string[]>([])
-    const [queue, setQueue] = useState<{lectureId: string; status: 'queued' | 'running'}[]>([])
-    const [queueMode, setQueueMode] = useState<'serial' | 'parallel'>('serial')
+    const [queue, setQueue] = useState<NoteQueueTask[]>([])
     const [queueRunning, setQueueRunning] = useState(false)
+    const [queueOpen, setQueueOpen] = useState(false)
     const [generatedNotes, setGeneratedNotes] = useState<Record<string, boolean>>({})
     const [ocrText, setOcrText] = useState<Record<string, string>>({})
     const [ocrComplete, setOcrComplete] = useState(false)
@@ -106,10 +128,12 @@ export default function App({client}: {client: PluginClient}) {
     const abortRef = useRef<AbortController | null>(null)
     const partialRef = useRef('')
     const queueRef = useRef<TaskDef[]>([])
-    const noteQueueRef = useRef<{lectureId: string; status: 'queued' | 'running'}[]>([])
+    const noteQueueRef = useRef<NoteQueueTask[]>([])
     const queueRunningRef = useRef(false)
+    const taskControllersRef = useRef(new Map<string, AbortController>())
     const courseIdRef = useRef<string | undefined>(undefined)
-    const generateRef = useRef<((target?: {course: IcourseCourse; lecture: IcourseLecture}) => Promise<void>) | null>(null)
+    const lectureIdRef = useRef<string | undefined>(undefined)
+    const generateRef = useRef<((target?: {course: IcourseCourse; lecture: IcourseLecture; detail?: CourseDetail | null; controller?: AbortController}) => Promise<void>) | null>(null)
     const taskKeyRef = useRef('')
     const taskPercentRef = useRef(0)
     const partialTimer = useRef<number | null>(null)
@@ -249,9 +273,6 @@ export default function App({client}: {client: PluginClient}) {
 
     function openCourse(target: IcourseCourse) {
         if (!confirmDiscard()) return
-        abortRef.current?.abort()
-        noteQueueRef.current = []
-        setQueue([])
         setCourse(target)
         setLecture(null)
         setDetail(null)
@@ -288,8 +309,6 @@ export default function App({client}: {client: PluginClient}) {
 
     function openLecture(target: IcourseLecture) {
         if (!confirmDiscard()) return
-        abortRef.current?.abort()
-        abortRef.current = null
         setLecture(target)
         setSubInfo(null)
         setDetailTab('note')
@@ -392,40 +411,43 @@ export default function App({client}: {client: PluginClient}) {
         }
     }
 
-    async function generate(target?: {course: IcourseCourse; lecture: IcourseLecture}) {
+    async function generate(target?: {course: IcourseCourse; lecture: IcourseLecture; detail?: CourseDetail | null; controller?: AbortController}) {
         const gCourse = target?.course ?? course
         const gLecture = target?.lecture ?? lecture
-        const uiMode = target === undefined || (course?.id === gCourse?.id && lecture?.id === gLecture?.id)
-        const uiSetDirty = uiMode ? setDirty : noop as typeof setDirty
-        const uiSetDraft = uiMode ? setDraft : noop as typeof setDraft
-        const uiSetElapsed = uiMode ? setElapsed : noop as typeof setElapsed
-        const uiSetEta = uiMode ? setEta : noop as typeof setEta
-        const uiSetGenerateError = uiMode ? setGenerateError : noop as typeof setGenerateError
-        const uiSetGenerating = uiMode ? setGenerating : noop as typeof setGenerating
-        const uiSetNote = uiMode ? setNote : noop as typeof setNote
-        const uiSetNoteMessage = uiMode ? setNoteMessage : noop as typeof setNoteMessage
-        const uiSetNoteView = uiMode ? setNoteView : noop as typeof setNoteView
-        const uiSetOcrComplete = uiMode ? setOcrComplete : noop as typeof setOcrComplete
-        const uiSetOcrText = uiMode ? setOcrText : noop as typeof setOcrText
-        const uiSetOutlines = uiMode ? setOutlines : noop as typeof setOutlines
-        const uiSetSlideImages = uiMode ? setSlideImages : noop as typeof setSlideImages
-        const uiSetSlides = uiMode ? setSlides : noop as typeof setSlides
-        const uiSetSubInfo = uiMode ? setSubInfo : noop as typeof setSubInfo
-        const uiSetTask = uiMode ? setTask : noop as typeof setTask
-        const uiSetTranscript = uiMode ? setTranscript : noop as typeof setTranscript
-        const uiEnterTask = uiMode ? enterTask : noop
-        const uiEnsureTask = uiMode ? ensureTask : noop
-        const uiReportTask = uiMode ? reportTask : noop
-        const uiSettleTask = uiMode ? settleTask : async () => {}
-        if (!gCourse || !gLecture || (uiMode && generating)) return
-        if (uiMode) uiSetGenerating(true)
+        const gDetail = target?.detail ?? detail
+        const uiAllow = () => target === undefined || (!!gCourse && !!gLecture && courseIdRef.current === gCourse.id && lectureIdRef.current === gLecture.id)
+        const uiSetDirty = guardedSetter(setDirty, uiAllow)
+        const uiSetDraft = guardedSetter(setDraft, uiAllow)
+        const uiSetElapsed = guardedSetter(setElapsed, uiAllow)
+        const uiSetEta = guardedSetter(setEta, uiAllow)
+        const uiSetGenerateError = guardedSetter(setGenerateError, uiAllow)
+        const uiSetGenerating = guardedSetter(setGenerating, uiAllow)
+        const uiSetNote = guardedSetter(setNote, uiAllow)
+        const uiSetNoteMessage = guardedSetter(setNoteMessage, uiAllow)
+        const uiSetNoteView = guardedSetter(setNoteView, uiAllow)
+        const uiSetOcrComplete = guardedSetter(setOcrComplete, uiAllow)
+        const uiSetOcrText = guardedSetter(setOcrText, uiAllow)
+        const uiSetOutlines = guardedSetter(setOutlines, uiAllow)
+        const uiSetSlideImages = guardedSetter(setSlideImages, uiAllow)
+        const uiSetSlides = guardedSetter(setSlides, uiAllow)
+        const uiSetSubInfo = guardedSetter(setSubInfo, uiAllow)
+        const uiSetTask = guardedSetter(setTask, uiAllow)
+        const uiSetTranscript = guardedSetter(setTranscript, uiAllow)
+        const uiEnterTask = guardedCall(enterTask, uiAllow)
+        const uiEnsureTask = guardedCall(ensureTask, uiAllow)
+        const uiReportTask = guardedCall(reportTask, uiAllow)
+        const uiSettleTask = async () => {
+            if (uiAllow()) await settleTask()
+        }
+        if (!gCourse || !gLecture) return
+        uiSetGenerating(true)
         uiSetGenerateError('')
         uiSetNoteMessage('')
         uiSetOutlines([])
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
         const quick = settingsRef.current.quick === true
         const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
-        if (uiMode) queueRef.current = [
+        if (uiAllow()) queueRef.current = [
             {key: 'prepare', title: '读取素材', weight: 1},
             ...(videoCapable ? [{key: 'capture', title: '取关键帧', weight: 8}] : []),
             {key: 'recognize', title: '识别文字', weight: 50},
@@ -440,11 +462,11 @@ export default function App({client}: {client: PluginClient}) {
         const mark = () => {
             if (mounted.current) uiSetElapsed(Math.floor((Date.now() - startedAt) / 1000))
         }
-        const controller = new AbortController()
-        if (uiMode) abortRef.current = controller
+        const controller = target?.controller ?? new AbortController()
+        if (uiAllow()) abortRef.current = controller
         let phase: NotePhase = 'map'
         try {
-            let slideList = uiMode ? slides : null
+            let slideList = uiAllow() ? slides : null
             if (slideList === null) {
                 try {
                     slideList = await api.pptIndex(gCourse.id, gLecture.id)
@@ -453,7 +475,7 @@ export default function App({client}: {client: PluginClient}) {
                     slideList = []
                 }
             }
-            let transcriptList = uiMode ? transcript : null
+            let transcriptList = uiAllow() ? transcript : null
             if (transcriptList === null) {
                 try {
                     transcriptList = await api.transcript(gLecture.id)
@@ -540,8 +562,8 @@ export default function App({client}: {client: PluginClient}) {
 
             const prepareSlideOcr = async (): Promise<Record<string, string>> => {
                 if (slideOcrCache) return slideOcrCache
-                let ocrTexts = uiMode ? ocrText : {}
-                let ocrDone = uiMode ? ocrComplete : false
+                let ocrTexts = uiAllow() ? ocrText : {}
+                let ocrDone = uiAllow() ? ocrComplete : false
                 if (slideList.length > 0 && Object.keys(ocrTexts).length === 0) {
                     const stored = await loadOcr(client, gCourse.id, gLecture.id)
                     if (stored) {
@@ -647,7 +669,7 @@ export default function App({client}: {client: PluginClient}) {
             if (videoCapable && !autoSkipVideo) {
                 uiEnterTask('capture')
                 try {
-                    let info = uiMode ? subInfo : null
+                    let info = uiAllow() ? subInfo : null
                     if (!info) {
                         info = await api.subInfo(gCourse.id, gLecture.id)
                         if (mounted.current) uiSetSubInfo(info)
@@ -821,9 +843,9 @@ export default function App({client}: {client: PluginClient}) {
             let finalStart = 0
             const tailEstimate = settingsRef.current.lastFinalMs ?? 40000
             const classification = classifyCourse({
-                title: detail?.title ?? gCourse.title,
-                college: detail?.department ?? gCourse.department,
-                code: detail?.code
+                title: gDetail?.title ?? gCourse.title,
+                college: gDetail?.department ?? gCourse.department,
+                code: gDetail?.code
             })
             const markdown = await generateNotes(gLecture.title, material.segments, client.llm, {
                 signal: controller.signal,
@@ -857,7 +879,7 @@ export default function App({client}: {client: PluginClient}) {
                     }
                 },
                 onPartial: text => {
-                    if (phase === 'final' && mounted.current && uiMode) {
+                    if (phase === 'final' && mounted.current && uiAllow()) {
                         partialRef.current = text
                         mark()
                         const finalExpected = Math.max(1000, settingsRef.current.lastFinalMs ?? 40000)
@@ -918,12 +940,12 @@ export default function App({client}: {client: PluginClient}) {
             uiSetEta(null)
             uiSetGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
         } finally {
-            if (uiMode && partialTimer.current !== null) {
+            if (uiAllow() && partialTimer.current !== null) {
                 window.clearTimeout(partialTimer.current)
                 partialTimer.current = null
             }
             if (mounted.current) uiSetGenerating(false)
-            if (uiMode) abortRef.current = null
+            if (uiAllow()) abortRef.current = null
         }
     }
 
@@ -947,59 +969,56 @@ export default function App({client}: {client: PluginClient}) {
         }
     }
 
-    function enqueueLecture(lectureId: string) {
-        if (noteQueueRef.current.some(item => item.lectureId === lectureId)) return
-        noteQueueRef.current = [...noteQueueRef.current, {lectureId, status: 'queued'}]
+    function requestGenerate() {
+        if (!course || !lecture) return
+        const id = course.id + ':' + lecture.id
+        if (noteQueueRef.current.some(item => item.id === id)) return
+        const task: NoteQueueTask = {
+            id, courseId: course.id, lectureId: lecture.id,
+            course, lecture, detail: detail ?? null, status: 'queued'
+        }
+        noteQueueRef.current = [...noteQueueRef.current, task]
+        setQueue(noteQueueRef.current)
+        void pumpQueue()
+    }
+
+    function cancelQueued() {
+        if (!course || !lecture) return
+        const id = course.id + ':' + lecture.id
+        noteQueueRef.current = noteQueueRef.current.filter(item => !(item.id === id && item.status === 'queued'))
         setQueue(noteQueueRef.current)
     }
 
-    function dequeueLecture(lectureId: string) {
-        noteQueueRef.current = noteQueueRef.current.filter(item => item.lectureId !== lectureId)
-        setQueue(noteQueueRef.current)
+    function cancelCurrent() {
+        if (!course || !lecture) return
+        const id = course.id + ':' + lecture.id
+        const controller = taskControllersRef.current.get(id)
+        if (controller) controller.abort()
+        else abortRef.current?.abort()
     }
 
-    function clearQueue() {
+    async function pumpQueue() {
         if (queueRunningRef.current) return
-        noteQueueRef.current = []
-        setQueue([])
-    }
-
-    async function runQueue() {
-        if (queueRunningRef.current) return
-        if (!course || !detail) return
         queueRunningRef.current = true
         if (mounted.current) setQueueRunning(true)
-        const workerCount = queueMode === 'parallel' ? 2 : 1
-        const setItemStatus = (lectureId: string, status: 'queued' | 'running') => {
-            noteQueueRef.current = noteQueueRef.current.map(item => item.lectureId === lectureId ? {...item, status} : item)
-            setQueue(noteQueueRef.current)
-        }
-        const remove = (lectureId: string) => {
-            noteQueueRef.current = noteQueueRef.current.filter(item => item.lectureId !== lectureId)
-            setQueue(noteQueueRef.current)
-        }
-        const takeNext = () => {
-            const next = noteQueueRef.current.find(item => item.status === 'queued')
-            if (!next) return null
-            setItemStatus(next.lectureId, 'running')
-            return next
-        }
-        const worker = async () => {
+        try {
             while (true) {
-                const task = takeNext()
-                if (!task) return
-                const lectureObj = detail.lectures.find(item => item.id === task.lectureId)
+                const next = noteQueueRef.current.find(item => item.status === 'queued')
+                if (!next) break
+                noteQueueRef.current = noteQueueRef.current.map(item => item.id === next.id ? {...item, status: 'running' as const} : item)
+                setQueue(noteQueueRef.current)
+                const controller = new AbortController()
+                taskControllersRef.current.set(next.id, controller)
                 try {
-                    if (lectureObj) await generateRef.current?.({course, lecture: lectureObj})
+                    await generateRef.current?.({course: next.course, lecture: next.lecture, detail: next.detail, controller})
                 } catch {
                     /* generate records its own error */
                 }
-                remove(task.lectureId)
-                void refreshGeneratedNotes(course.id)
+                taskControllersRef.current.delete(next.id)
+                noteQueueRef.current = noteQueueRef.current.filter(item => item.id !== next.id)
+                setQueue(noteQueueRef.current)
+                void refreshGeneratedNotes()
             }
-        }
-        try {
-            await Promise.all(Array.from({length: workerCount}, () => worker()))
         } finally {
             queueRunningRef.current = false
             if (mounted.current) setQueueRunning(false)
@@ -1065,11 +1084,14 @@ export default function App({client}: {client: PluginClient}) {
     }, [courses, filter])
 
     courseIdRef.current = course?.id
+    lectureIdRef.current = lecture?.id
+    const viewingTask = queue.find(entry => entry.courseId === course?.id && entry.lectureId === lecture?.id)
+    const viewingRunning = viewingTask?.status === 'running'
     const transcriptVisible = transcript ? (showAllTranscript ? transcript : transcript.slice(0, 200)) : []
     const llmStage = task !== null && (task.key === 'draft' || task.key === 'merge' || task.key === 'final')
     const llmTail = (settings.lastChunkCount ?? 6) * (settings.lastChunkMs ?? 15000) + (settings.lastFinalMs ?? 40000)
     const totalRemaining = eta === null ? null : (llmStage ? eta : eta + llmTail)
-    const runningLectureIds = new Set(queue.filter(entry => entry.status === 'running').map(entry => entry.lectureId))
+    const runningLectureIds = new Set(queue.filter(entry => entry.status === 'running' && entry.courseId === course?.id).map(entry => entry.lectureId))
     const orderedLectures = detail
         ? (runningLectureIds.size > 0 ? [...detail.lectures].sort((a, b) => Number(runningLectureIds.has(b.id)) - Number(runningLectureIds.has(a.id))) : detail.lectures)
         : []
@@ -1152,6 +1174,21 @@ export default function App({client}: {client: PluginClient}) {
                 </div>
             )}
 
+            {queue.length > 0 && (
+                <div className="queue-float">
+                    <button className="queue-float-toggle" onClick={() => setQueueOpen(value => !value)}>队列 {queue.length}{queueRunning ? '（运行中）' : ''}</button>
+                    {queueOpen && (
+                        <div className="queue-float-panel">
+                            {queue.map(item => (
+                                <div key={item.id} className="queue-float-item">
+                                    <span className="queue-float-name">{item.course.title} · {item.lecture.title}</span>
+                                    <span className={'lecture-state ' + (item.status === 'running' ? 'running' : 'queued')}>{item.status === 'running' ? '生成中' : '排队中'}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
             {topTab === 'probe' ? <ProbePanel client={client} /> : (
                 <div className="columns">
                     <section className="pane courses">
@@ -1191,20 +1228,9 @@ export default function App({client}: {client: PluginClient}) {
                         {detailBusy && <p className="hint">正在读取讲次…</p>}
                         {detailError && <p className="error" role="alert">{detailError}</p>}
                         {detail && detail.lectures.length === 0 && !detailBusy && <p className="hint">这门课暂无讲次</p>}
-                                                {queue.length > 0 && (
-                            <div className="queue-bar">
-                                <span>队列 {queue.length} 项{queueRunning ? '（运行中）' : ''}</span>
-                                <select value={queueMode} disabled={queueRunning} onChange={event => setQueueMode(event.target.value as 'serial' | 'parallel')}>
-                                    <option value="serial">顺序</option>
-                                    <option value="parallel">并发</option>
-                                </select>
-                                <button disabled={queueRunning} onClick={() => void runQueue()}>开始</button>
-                                <button disabled={queueRunning} onClick={clearQueue}>清空</button>
-                            </div>
-                        )}
-<ul className="list">
+                                                <ul className="list">
                                                         {orderedLectures.map(item => {
-                                const queued = queue.find(entry => entry.lectureId === item.id)
+                                const queued = queue.find(entry => entry.courseId === course?.id && entry.lectureId === item.id)
                                 const status = queued?.status === 'running' ? '生成中' : queued ? '排队中' : (generatedNotes[item.id] ? '已生成' : '未生成')
                                 const statusClass = queued?.status === 'running' ? 'running' : queued ? 'queued' : (generatedNotes[item.id] ? 'done' : 'none')
                                 return (
@@ -1213,10 +1239,7 @@ export default function App({client}: {client: PluginClient}) {
                                         <b>{item.title}</b>
                                         <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'}</small>
                                     </button>
-                                    <button className={'lecture-state ' + statusClass}
-                                            title={queued?.status === 'running' ? '正在生成' : queued ? '点击移出队列' : '点击加入生成队列'}
-                                            disabled={queued?.status === 'running'}
-                                            onClick={() => { if (queued) dequeueLecture(item.id); else enqueueLecture(item.id) }}>{status}</button>
+                                    <span className={'lecture-state ' + statusClass}>{status}</span>
                                 </li>
                             )})}
                         </ul>
@@ -1287,18 +1310,18 @@ export default function App({client}: {client: PluginClient}) {
                                 {detailTab === 'note' && (
                                     <div className="tab-body">
                                         <div className="toolbar">
-                                            <button className="primary" disabled={generating} onClick={() => void generate()}>生成课堂笔记</button>
-                                            <button disabled={generating} onClick={() => { if (lecture) enqueueLecture(lecture.id) }}>加入队列</button>
+                                            <button className="primary" disabled={!!viewingTask} onClick={requestGenerate}>生成课堂笔记</button>
                                             <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤800 字的要点清单">
-                                                <input type="checkbox" checked={settings.quick === true} disabled={generating}
+                                                <input type="checkbox" checked={settings.quick === true} disabled={viewingRunning}
                                                        onChange={event => {
                                                            persist({quick: event.target.checked})
                                                            if (course && lecture) void loadStoredNote(course.id, lecture.id)
                                                        }}/>
                                                 <span>快速要点（≤800字）</span>
                                             </label>
-                                            {generating && <button onClick={() => abortRef.current?.abort()}>停止</button>}
-                                            <button disabled={!draft.trim() || generating} onClick={() => void saveCurrentNote()}>保存</button>
+                                            {viewingRunning && <button onClick={cancelCurrent}>取消生成</button>}
+                                            {viewingTask?.status === 'queued' && <button onClick={cancelQueued}>取消排队</button>}
+                                            <button disabled={!draft.trim() || viewingRunning} onClick={() => void saveCurrentNote()}>保存</button>
                                             <button disabled={!draft.trim()} onClick={() => void copyNote()}>复制 Markdown</button>
                                             <span className="view-toggle">
                                                 <button className={noteView === 'preview' ? 'tag active' : 'tag'} onClick={() => setNoteView('preview')}>预览</button>
