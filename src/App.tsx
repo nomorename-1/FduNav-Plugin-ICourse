@@ -472,7 +472,7 @@ export default function App({client}: {client: PluginClient}) {
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
         const quick = settingsRef.current.quick === true
         const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
-        if (uiAllow()) queueRef.current = [
+        queueRef.current = [
             {key: 'prepare', title: '读取素材', weight: 1},
             ...(videoCapable ? [{key: 'capture', title: '取关键帧', weight: 8}] : []),
             {key: 'recognize', title: '识别文字', weight: 50},
