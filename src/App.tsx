@@ -438,6 +438,69 @@ export default function App({client}: {client: PluginClient}) {
                 const threshold = settingsRef.current.video?.relevance ?? RELEVANCE_THRESHOLD
                 return readableRatio(texts) >= 0.5 && aggregateRelevance(texts, transcriptText) >= threshold
             }
+
+            const judgeRelevance = async (texts: string[]): Promise<boolean> => {
+                const ocrSample = texts.filter(Boolean).slice(0, 6).map(text => text.slice(0, 600)).join('\n---\n')
+                const requestId = `icr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+                try {
+                    const answer = await client.llm.complete({
+                        requestId,
+                        messages: [
+                            {role: 'system', content: '你是教学资料审核助手，只回答「是」或「否」。'},
+                            {role: 'user', content: `下面是一段课堂文字稿节选：\n${transcriptText.slice(0, 2000)}\n\n下面是从课堂课件截图 OCR 出来的文字节选：\n${ocrSample}\n\n这些课件文字与这堂课的内容是否相关（同一主题/同一门课）？只回答「是」或「否」。`}
+                        ]
+                    })
+                    return (answer ?? '').trim().startsWith('是')
+                } catch {
+                    return false
+                }
+            }
+            const slideOcrAcceptableDeep = async (texts: string[]): Promise<boolean> => {
+                if (!texts.length) return false
+                if (readableRatio(texts) < 0.5) return false
+                const threshold = settingsRef.current.video?.relevance ?? RELEVANCE_THRESHOLD
+                const relevance = aggregateRelevance(texts, transcriptText)
+                if (relevance >= threshold + 0.05) return true
+                if (relevance < threshold - 0.05) return false
+                return await judgeRelevance(texts)
+            }
+            const runSlideVision = async (list: PptSlide[]): Promise<PptSlide[]> => {
+                if (!list.length) return []
+                enterTask('recognize')
+                const results: Record<string, string> = {}
+                const total = list.length
+                const visionStart = Date.now()
+                let nextIndex = 0
+                let finished = 0
+                const worker = async () => {
+                    while (true) {
+                        const index = nextIndex++
+                        if (index >= total) return
+                        controller.signal.throwIfAborted()
+                        const slide = list[index]
+                        let data: string
+                        try {
+                            data = slideImages[slide.imageUrl] ?? await api.slideImageData(slide.imageUrl)
+                            if (mounted.current) setSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
+                        } catch {
+                            finished++
+                            continue
+                        }
+                        const context = `第 ${slide.order} 页课件截图。请转写图中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
+                        const text = await readFrameWithVision(client, data, context, controller.signal)
+                        results[slide.imageUrl] = text
+                        finished++
+                        if (mounted.current) {
+                            mark()
+                            setEta(estimateRemaining((Date.now() - visionStart) / Math.max(1, finished), finished, total))
+                            reportTask(finished / Math.max(1, total) * 100, `截图视觉 · ${finished}/${total} 页`)
+                        }
+                    }
+                }
+                await Promise.all(Array.from({length: Math.min(4, total)}, () => worker()))
+                return list.map(slide => ({...slide, text: results[slide.imageUrl] ?? slide.text ?? ''}))
+            }
+
             const prepareSlideOcr = async (): Promise<Record<string, string>> => {
                 if (slideOcrCache) return slideOcrCache
                 let ocrTexts = ocrText
@@ -539,7 +602,7 @@ export default function App({client}: {client: PluginClient}) {
             if (videoCapable && videoSettings.mode === 'auto' && slideList.length > 0) {
                 enterTask('recognize')
                 const previewOcr = await prepareSlideOcr()
-                autoSkipVideo = !slideOcrRejected && slideOcrAcceptable(slideList.map(slide => previewOcr[slide.imageUrl] ?? slide.text ?? ''))
+                autoSkipVideo = !slideOcrRejected && await slideOcrAcceptableDeep(slideList.map(slide => previewOcr[slide.imageUrl] ?? slide.text ?? ''))
             }
             if (!videoCapable) enterTask('recognize')
             let videoSlides: PptSlide[] | null = null
@@ -598,16 +661,20 @@ export default function App({client}: {client: PluginClient}) {
                                 if (mounted.current) reportTask(base, '框选黑板范围…')
                                 boardRegion = await detectBoardRegion(client, list[0].imageUrl, controller.signal).catch(() => null)
                             }
-                            let nextIndex = 0
                             let finished = 0
-                            const worker = async () => {
-                                while (true) {
-                                    const index = nextIndex++
-                                    if (index >= list.length) return
+                            const workerCount = Math.min(4, Math.max(1, list.length))
+                            const perWorker = Math.ceil(list.length / workerCount)
+                            const worker = async (workerIndex: number) => {
+                                const start = workerIndex * perWorker
+                                const end = Math.min(list.length, start + perWorker)
+                                for (let index = start; index < end; index++) {
                                     controller.signal.throwIfAborted()
                                     const slide = list[index]
                                     const seconds = slide.seconds ?? 0
-                                    const context = `第 ${index + 1}/${list.length} 帧（时间 ${clock(seconds)}）。请转写画面中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
+                                    const previous = index > start ? texts[String(list[index - 1].seconds ?? 0)] : ''
+                                    const context = previous
+                                        ? `第 ${index + 1}/${list.length} 帧（时间 ${clock(seconds)}）。上一帧的转写（参考，不要重复）：\n${previous.slice(0, 1500)}\n请只写这一帧相对上一帧新增或变化的文字与公式（LaTeX）；没有变化就输出「无」。`
+                                        : `第 ${index + 1}/${list.length} 帧（时间 ${clock(seconds)}）。请转写画面中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
                                     const input = videoSettings.scope === 'board' ? await cropBoardFrame(slide.imageUrl, boardRegion) : slide.imageUrl
                                     const text = await readFrameWithVision(client, input, context, controller.signal)
                                     texts[String(seconds)] = text
@@ -620,7 +687,7 @@ export default function App({client}: {client: PluginClient}) {
                                     }
                                 }
                             }
-                            await Promise.all([worker(), worker()])
+                            await Promise.all(Array.from({length: workerCount}, (_, i) => worker(i)))
                         }
                         if (videoSettings.mode === 'vision') {
                             await sendVision(pseudo, '视觉模型', 0, 100)
@@ -643,28 +710,41 @@ export default function App({client}: {client: PluginClient}) {
                         } else {
                             const ocrStart = Date.now()
                             const confidences: Record<string, number> = {}
-                            await ocrSlides(pseudo, {
-                                signal: controller.signal,
-                                loadImage: async slide => slide.imageUrl,
-                                onProgress: info3 => {
-                                    if (!mounted.current) return
-                                    mark()
-                                    const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
-                                    if (done > 0) setEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
-                                    reportTask(done / Math.max(1, pseudo.length) * 50, `OCR 预筛 · ${Math.min(pseudo.length, info3.index)}/${pseudo.length} 帧`)
-                                },
-                                onSlideText: (slide, text, confidence) => {
-                                    const key = String(slide.seconds ?? 0)
-                                    texts[key] = text
-                                    if (typeof confidence === 'number') confidences[key] = confidence
-                                }
-                            })
-                            const weak = pseudo.filter(slide => {
+                            let scanned = 0
+                            const runFrameOcr = async (batch: PptSlide[]) => {
+                                await ocrSlides(batch, {
+                                    signal: controller.signal,
+                                    loadImage: async slide => slide.imageUrl,
+                                    onProgress: info3 => {
+                                        if (!mounted.current) return
+                                        mark()
+                                        const fresh = scanned + (info3.done ? info3.index : Math.max(0, info3.index - 1))
+                                        if (fresh > 0) setEta(estimateRemaining((Date.now() - ocrStart) / fresh, fresh, pseudo.length))
+                                        reportTask(fresh / Math.max(1, pseudo.length) * 50, `OCR 预筛 · ${Math.min(pseudo.length, fresh)}/${pseudo.length} 帧`)
+                                    },
+                                    onSlideText: (slide, text, confidence) => {
+                                        const key = String(slide.seconds ?? 0)
+                                        texts[key] = text
+                                        if (typeof confidence === 'number') confidences[key] = confidence
+                                    }
+                                })
+                                scanned += batch.length
+                            }
+                            const isWeakFrame = (slide: PptSlide) => {
                                 const key = String(slide.seconds ?? 0)
                                 const text = texts[key] ?? ''
                                 const confidence = confidences[key] ?? 0
                                 return usefulCharCount(text) < 8 || confidence < 60
-                            })
+                            }
+                            const probe = Math.min(5, pseudo.length)
+                            await runFrameOcr(pseudo.slice(0, probe))
+                            const probeGood = pseudo.slice(0, probe).filter(slide => !isWeakFrame(slide)).length
+                            if (probeGood > 0 && probe < pseudo.length) {
+                                await runFrameOcr(pseudo.slice(probe))
+                            } else if (probeGood === 0 && probe < pseudo.length && mounted.current) {
+                                reportTask(50, `OCR 试判 ${probe} 帧全差，跳过预筛 → 直接视觉`)
+                            }
+                            const weak = pseudo.filter(isWeakFrame)
                             if (weak.length > 0) {
                                 await sendVision(weak, `OCR 差帧视觉（OCR 好帧 ${pseudo.length - weak.length}）`, 50, 50)
                             }
@@ -684,7 +764,16 @@ export default function App({client}: {client: PluginClient}) {
                 material = combineMaterial(videoSlides, {}, transcriptList)
             } else {
                 const ocrTexts = slideOcrCache ?? await prepareSlideOcr()
-                material = combineMaterial(quick ? sampleSlides(slideList, QUICK_MAX_OCR_SLIDES) : slideList, ocrTexts, transcriptList)
+                const selected = quick ? sampleSlides(slideList, QUICK_MAX_OCR_SLIDES) : slideList
+                const acceptable = slideOcrAcceptable(selected.map(slide => ocrTexts[slide.imageUrl] ?? slide.text ?? ''))
+                if (videoSettings.enabled && videoSettings.mode === 'auto' && slideList.length > 0 && !acceptable) {
+                    const visionList = sampleSlides(slideList, quick ? 20 : 60)
+                    const visionSlides = await runSlideVision(visionList)
+                    material = combineMaterial(visionSlides, {}, transcriptList)
+                    if (!videoNote) videoNote = '课件截图 OCR 判定不符，已改用视觉模型识别截图'
+                } else {
+                    material = combineMaterial(selected, ocrTexts, transcriptList)
+                }
             }
             if (!material) throw new Error('这一讲没有可用的课件文字或文字稿素材，无法生成笔记')
             let chunkMs: number | null = null
