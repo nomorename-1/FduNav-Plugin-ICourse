@@ -952,6 +952,12 @@ export default function App({client}: {client: PluginClient}) {
         setQueue(noteQueueRef.current)
     }
 
+    function dequeueLecture(lectureId: string) {
+        if (queueRunningRef.current) return
+        noteQueueRef.current = noteQueueRef.current.filter(item => item.lectureId !== lectureId)
+        setQueue(noteQueueRef.current)
+    }
+
     function clearQueue() {
         if (queueRunningRef.current) return
         noteQueueRef.current = []
@@ -1062,6 +1068,10 @@ export default function App({client}: {client: PluginClient}) {
     const llmStage = task !== null && (task.key === 'draft' || task.key === 'merge' || task.key === 'final')
     const llmTail = (settings.lastChunkCount ?? 6) * (settings.lastChunkMs ?? 15000) + (settings.lastFinalMs ?? 40000)
     const totalRemaining = eta === null ? null : (llmStage ? eta : eta + llmTail)
+    const runningLectureIds = new Set(queue.filter(entry => entry.status === 'running').map(entry => entry.lectureId))
+    const orderedLectures = detail
+        ? (runningLectureIds.size > 0 ? [...detail.lectures].sort((a, b) => Number(runningLectureIds.has(b.id)) - Number(runningLectureIds.has(a.id))) : detail.lectures)
+        : []
 
     return (
         <div className="app">
@@ -1192,17 +1202,20 @@ export default function App({client}: {client: PluginClient}) {
                             </div>
                         )}
 <ul className="list">
-                                                        {detail?.lectures.map(item => {
+                                                        {orderedLectures.map(item => {
                                 const queued = queue.find(entry => entry.lectureId === item.id)
                                 const status = queued?.status === 'running' ? '生成中' : queued ? '排队中' : (generatedNotes[item.id] ? '已生成' : '未生成')
                                 const statusClass = queued?.status === 'running' ? 'running' : queued ? 'queued' : (generatedNotes[item.id] ? 'done' : 'none')
                                 return (
                                 <li key={item.id} className="lecture-row">
-                                    <button className={lecture?.id === item.id ? 'item active' : 'item'} onClick={() => openLecture(item)}>
+                                    <button className={(lecture?.id === item.id ? 'item active' : 'item') + (queued?.status === 'running' ? ' running-card' : '')} onClick={() => openLecture(item)}>
                                         <b>{item.title}</b>
-                                        <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'} · <span className={'lecture-state ' + statusClass}>{status}</span></small>
+                                        <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'}</small>
                                     </button>
-                                    <button className="queue-add" title={queued ? '已在队列中' : '加入生成队列'} disabled={!!queued} onClick={() => enqueueLecture(item.id)}>＋</button>
+                                    <button className={'lecture-state ' + statusClass}
+                                            title={queued?.status === 'running' ? '正在生成' : queued ? '点击移出队列' : '点击加入生成队列'}
+                                            disabled={queued?.status === 'running'}
+                                            onClick={() => { if (queued) dequeueLecture(item.id); else enqueueLecture(item.id) }}>{status}</button>
                                 </li>
                             )})}
                         </ul>

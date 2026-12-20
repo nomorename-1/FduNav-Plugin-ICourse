@@ -179,13 +179,12 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 .lecture-row { display: flex; align-items: stretch; gap: 2px; }
 .lecture-row .item { flex: 1; min-width: 0; }
-.queue-add { border: 0; background: transparent; color: var(--muted); padding: 0 8px; cursor: pointer; flex: none; }
-.queue-add:hover:not(:disabled) { color: var(--text); }
-.queue-add:disabled { opacity: .35; cursor: default; }
-.lecture-state { font-size: 11px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--line); }
-.lecture-state.done { color: var(--muted); border-color: transparent; }
-.lecture-state.running { color: var(--accent); border-color: var(--accent); }
-.lecture-state.queued { color: var(--text); }
-.lecture-state.none { color: var(--muted); border-color: transparent; }
+.list .item.running-card { border: 2px solid var(--accent); }
+.lecture-state { border: 0; background: transparent; padding: 0 8px; cursor: pointer; flex: none; font-size: 12px; }
+.lecture-state:disabled { cursor: default; }
+.lecture-state.none { color: var(--muted); }
+.lecture-state.done { color: var(--ok); }
+.lecture-state.queued { color: #d97706; }
+.lecture-state.running { color: var(--accent); font-weight: 600; }
 .queue-bar { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; color: var(--muted); }
 .queue-bar select { font: inherit; }
