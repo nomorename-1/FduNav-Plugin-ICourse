@@ -108,6 +108,7 @@ export default function App({client}: {client: PluginClient}) {
     const queueRef = useRef<TaskDef[]>([])
     const noteQueueRef = useRef<{lectureId: string; status: 'queued' | 'running'}[]>([])
     const queueRunningRef = useRef(false)
+    const courseIdRef = useRef<string | undefined>(undefined)
     const generateRef = useRef<((target?: {course: IcourseCourse; lecture: IcourseLecture}) => Promise<void>) | null>(null)
     const taskKeyRef = useRef('')
     const taskPercentRef = useRef(0)
@@ -424,7 +425,7 @@ export default function App({client}: {client: PluginClient}) {
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
         const quick = settingsRef.current.quick === true
         const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
-        queueRef.current = [
+        if (uiMode) queueRef.current = [
             {key: 'prepare', title: '读取素材', weight: 1},
             ...(videoCapable ? [{key: 'capture', title: '取关键帧', weight: 8}] : []),
             {key: 'recognize', title: '识别文字', weight: 50},
@@ -856,7 +857,7 @@ export default function App({client}: {client: PluginClient}) {
                     }
                 },
                 onPartial: text => {
-                    if (phase === 'final' && mounted.current) {
+                    if (phase === 'final' && mounted.current && uiMode) {
                         partialRef.current = text
                         mark()
                         const finalExpected = Math.max(1000, settingsRef.current.lastFinalMs ?? 40000)
@@ -917,7 +918,7 @@ export default function App({client}: {client: PluginClient}) {
             uiSetEta(null)
             uiSetGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
         } finally {
-            if (partialTimer.current !== null) {
+            if (uiMode && partialTimer.current !== null) {
                 window.clearTimeout(partialTimer.current)
                 partialTimer.current = null
             }
@@ -940,7 +941,7 @@ export default function App({client}: {client: PluginClient}) {
                 const lectureId = key.slice(prefix.length).split(':')[0]
                 if (lectureId) map[lectureId] = true
             }
-            if (mounted.current) setGeneratedNotes(map)
+            if (mounted.current && courseIdRef.current === id) setGeneratedNotes(map)
         } catch {
             /* status read failures are ignored */
         }
@@ -953,7 +954,6 @@ export default function App({client}: {client: PluginClient}) {
     }
 
     function dequeueLecture(lectureId: string) {
-        if (queueRunningRef.current) return
         noteQueueRef.current = noteQueueRef.current.filter(item => item.lectureId !== lectureId)
         setQueue(noteQueueRef.current)
     }
@@ -1064,6 +1064,7 @@ export default function App({client}: {client: PluginClient}) {
         return courses.filter(item => `${item.title} ${item.teacher} ${item.department ?? ''}`.toLowerCase().includes(keyword))
     }, [courses, filter])
 
+    courseIdRef.current = course?.id
     const transcriptVisible = transcript ? (showAllTranscript ? transcript : transcript.slice(0, 200)) : []
     const llmStage = task !== null && (task.key === 'draft' || task.key === 'merge' || task.key === 'final')
     const llmTail = (settings.lastChunkCount ?? 6) * (settings.lastChunkMs ?? 15000) + (settings.lastFinalMs ?? 40000)
