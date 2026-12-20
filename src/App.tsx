@@ -136,6 +136,7 @@ export default function App({client}: {client: PluginClient}) {
     const generateRef = useRef<((target?: {course: IcourseCourse; lecture: IcourseLecture; detail?: CourseDetail | null; controller?: AbortController}) => Promise<void>) | null>(null)
     const taskKeyRef = useRef('')
     const taskPercentRef = useRef(0)
+    const taskSnapshotRef = useRef<TaskState | null>(null)
     const partialTimer = useRef<number | null>(null)
     const mounted = useRef(true)
     const settingsRef = useRef<Settings>({})
@@ -167,7 +168,7 @@ export default function App({client}: {client: PluginClient}) {
         void saveSettings(client, next).catch(() => undefined)
     }
 
-    function enterTask(key: string) {
+    function buildTaskState(key: string): TaskState {
         const list = queueRef.current
         let position = list.findIndex(item => item.key === key)
         if (position < 0) {
@@ -178,10 +179,16 @@ export default function App({client}: {client: PluginClient}) {
         taskPercentRef.current = 0
         const totalWeight = list.reduce((sum, item) => sum + item.weight, 0)
         const doneWeight = list.slice(0, position).reduce((sum, item) => sum + item.weight, 0)
-        setTask({
+        return {
             index: position + 1, total: list.length, key, title: list[position].title, percent: 0, detail: '',
             next: list[position + 1]?.title ?? '', weight: list[position].weight, doneWeight, totalWeight
-        })
+        }
+    }
+
+    function enterTask(key: string) {
+        const snapshot = buildTaskState(key)
+        taskSnapshotRef.current = snapshot
+        setTask(snapshot)
     }
 
     function ensureTask(key: string) {
@@ -191,7 +198,14 @@ export default function App({client}: {client: PluginClient}) {
     function reportTask(percent: number, detail = '') {
         const next = Math.max(taskPercentRef.current, Math.min(100, percent))
         taskPercentRef.current = next
+        if (taskSnapshotRef.current) taskSnapshotRef.current = {...taskSnapshotRef.current, percent: next, detail}
         setTask(prev => prev ? {...prev, percent: next, detail} : prev)
+    }
+
+    function reportTaskSilent(percent: number, detail = '') {
+        const next = Math.max(taskPercentRef.current, Math.min(100, percent))
+        taskPercentRef.current = next
+        if (taskSnapshotRef.current) taskSnapshotRef.current = {...taskSnapshotRef.current, percent: next, detail}
     }
 
     async function settleTask() {
@@ -325,6 +339,7 @@ export default function App({client}: {client: PluginClient}) {
         setNoteMessage('')
         setGenerateError('')
         setTask(null)
+        if (noteQueueRef.current.some(item => item.courseId === course?.id && item.lectureId === target.id && item.status === 'running') && taskSnapshotRef.current) setTask(taskSnapshotRef.current)
         setOutlines([])
         setOcrText({})
         setOcrComplete(false)
@@ -433,11 +448,21 @@ export default function App({client}: {client: PluginClient}) {
         const uiSetSubInfo = guardedSetter(setSubInfo, uiAllow)
         const uiSetTask = guardedSetter(setTask, uiAllow)
         const uiSetTranscript = guardedSetter(setTranscript, uiAllow)
-        const uiEnterTask = guardedCall(enterTask, uiAllow)
-        const uiEnsureTask = guardedCall(ensureTask, uiAllow)
-        const uiReportTask = guardedCall(reportTask, uiAllow)
+        const uiEnterTask = (key: string) => {
+            const snapshot = buildTaskState(key)
+            taskSnapshotRef.current = snapshot
+            if (uiAllow()) setTask(snapshot)
+        }
+        const uiEnsureTask = (key: string) => {
+            if (taskKeyRef.current !== key) uiEnterTask(key)
+        }
+        const uiReportTask = (percent: number, detail = '') => {
+            if (uiAllow()) reportTask(percent, detail)
+            else reportTaskSilent(percent, detail)
+        }
         const uiSettleTask = async () => {
             if (uiAllow()) await settleTask()
+            else reportTaskSilent(100)
         }
         if (!gCourse || !gLecture) return
         uiSetGenerating(true)
@@ -1174,21 +1199,6 @@ export default function App({client}: {client: PluginClient}) {
                 </div>
             )}
 
-            {queue.length > 0 && (
-                <div className="queue-float">
-                    <button className="queue-float-toggle" onClick={() => setQueueOpen(value => !value)}>队列 {queue.length}{queueRunning ? '（运行中）' : ''}</button>
-                    {queueOpen && (
-                        <div className="queue-float-panel">
-                            {queue.map(item => (
-                                <div key={item.id} className="queue-float-item">
-                                    <span className="queue-float-name">{item.course.title} · {item.lecture.title}</span>
-                                    <span className={'lecture-state ' + (item.status === 'running' ? 'running' : 'queued')}>{item.status === 'running' ? '生成中' : '排队中'}</span>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
-            )}
             {topTab === 'probe' ? <ProbePanel client={client} /> : (
                 <div className="columns">
                     <section className="pane courses">
@@ -1223,7 +1233,27 @@ export default function App({client}: {client: PluginClient}) {
                     </section>
 
                     <section className="pane lectures">
-                        <div className="pane-head"><h2>讲次</h2>{detail && <small>{detail.title}</small>}</div>
+                        <div className="pane-head">
+                            <span className="pane-title">
+                                <h2>讲次</h2>
+                                {queue.length > 0 && (
+                                    <span className="queue-anchor">
+                                        <button className="queue-entry" onClick={() => setQueueOpen(value => !value)}>队列 {queue.length}{queueRunning ? '（运行中）' : ''}</button>
+                                        {queueOpen && (
+                                            <div className="queue-float-panel">
+                                                {queue.map(item => (
+                                                    <div key={item.id} className="queue-float-item">
+                                                        <span className="queue-float-name">{item.course.title} · {item.lecture.title}</span>
+                                                        <span className={'lecture-state ' + (item.status === 'running' ? 'running' : 'queued')}>{item.status === 'running' ? '生成中' : '排队中'}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </span>
+                                )}
+                            </span>
+                            {detail && <small>{detail.title}</small>}
+                        </div>
                         {!course && <p className="hint">先选择一门课程</p>}
                         {detailBusy && <p className="hint">正在读取讲次…</p>}
                         {detailError && <p className="error" role="alert">{detailError}</p>}
