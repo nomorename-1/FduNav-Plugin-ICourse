@@ -2,7 +2,7 @@ import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from './chunk'
 import type {MaterialSegment} from './material'
 import {detectNoteLanguage, mapMessages, mergeMessages, quickCompressMessages, reduceMessages} from './prompts'
-import {QUICK_TEXT_LIMIT, readableLength} from './quick'
+import {QUICK_TEXT_LIMIT, QUICK_TEXT_LIMIT_EN, readableLength} from './quick'
 import type {CourseClassification} from './classify'
 
 export interface LlmLike {
@@ -114,7 +114,7 @@ export async function generateNotes(
 
     callbacks.onProgress?.({phase: 'final', index: 1, count: 1})
     let markdown = await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang, classification, quick), callbacks)
-    if (quick && readableLength(markdown) > QUICK_TEXT_LIMIT) {
+    if (quick && readableLength(markdown) > (lang === 'en' ? QUICK_TEXT_LIMIT_EN : QUICK_TEXT_LIMIT)) {
         const compressed = await callStream(llm, quickCompressMessages(title, markdown, lang), callbacks)
         if (compressed.trim()) markdown = compressed.trim()
     }

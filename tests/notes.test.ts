@@ -285,7 +285,7 @@ describe('quick mode', () => {
         const messages = reduceMessages('讲', '提纲', 'zh', undefined, true)
         expect(messages[1].content).toContain('800')
         const en = reduceMessages('Lecture', 'outline', 'en', undefined, true)
-        expect(en[1].content).toContain('800')
+        expect(en[1].content).toContain('2000')
     })
     it('quick map prompt is short and simplified', () => {
         const messages = mapMessages(1, 2, '素材', '讲', 'zh', undefined, true)

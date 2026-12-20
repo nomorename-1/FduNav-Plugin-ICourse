@@ -110,7 +110,7 @@ export function mapMessages(part: number, total: number, chunk: string, title: s
             {role: 'system', content: EN_MAP_SYSTEM},
             {
                 role: 'user',
-                content: `Lecture: ${title}\nThis is part ${part}/${total} of the material (English-language course, QUICK KEY-POINTS mode). List at most 2-4 key points for this part, one short sentence each; no details; use LaTeX for formulas; mark uncertain items 疑似; skip greetings and logistics; within 80 words.\n\n---\n${chunk}`
+                content: `Lecture: ${title}\nThis is part ${part}/${total} of the material (English-language course, QUICK KEY-POINTS mode). List at most 2-4 key points for this part, one short sentence each; no details; use LaTeX for formulas; mark uncertain items 疑似; skip greetings and logistics; within 150 words.\n\n---\n${chunk}`
             }
         ]
     }
@@ -173,7 +173,7 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
             {role: 'system', content: EN_REDUCE_SYSTEM},
             {
                 role: 'user',
-                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 6-10 bullets, one short sentence each. Total readable text must be at most 800 characters; aim for 600-800 characters when the material allows, keeping key formulas and examples. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
+                content: `Lecture: ${title}\nQUICK KEY-POINTS mode. Compress the outlines below into a bullet list (Markdown), at most 6-10 bullets, one short sentence each. Total readable text must be at most 2000 characters; aim for 1500-2000 characters when the material allows, keeping key formulas and examples. No long paragraphs, no source labels, no timeline, no self-test questions. Use LaTeX ($...$) for formulas. Write in English.\n\n---\n${outline}`
             }
         ]
     }
@@ -207,7 +207,7 @@ export function reduceMessages(title: string, outline: string, lang: NoteLanguag
 
 export function quickCompressMessages(title: string, note: string, lang: NoteLanguage = 'zh'): PluginLlmMessage[] {
     const instruction = lang === 'en'
-        ? `The note below exceeds 800 readable characters. Compress it into a bullet list of at most 8 bullets within 800 readable characters. Keep only the key points and formulas; drop source labels, timeline and self-test questions. Keep Markdown and LaTeX.`
+        ? `The note below exceeds 2000 readable characters. Compress it into a bullet list of at most 12 bullets within 2000 readable characters. Keep only the key points and formulas; drop source labels, timeline and self-test questions. Keep Markdown and LaTeX.`
         : `下面这份笔记超过了 800 字（可读文字）。请把它压缩成 800 字以内的要点清单：只保留要点与关键公式，去掉来源标注、时间轴与自测题；保持 Markdown 与 LaTeX。`
     return [
         {role: 'system', content: lang === 'en' ? EN_REDUCE_SYSTEM : REDUCE_SYSTEM},

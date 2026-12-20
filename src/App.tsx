@@ -18,10 +18,12 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import {estimateRemaining, formatEta} from './notes/eta'
-import {loadNote, loadOcr, loadSettings, loadVideoOcr, normalizeVideoSettings, saveNote, saveOcr, saveSettings, saveVideoOcr, VIDEO_DEFAULTS, type Settings, type StoredNote, type VideoSettings} from './store'
+import {loadNote, loadOcr, loadSettings, loadVideoOcr, noteKey, normalizeVideoSettings, saveNote, saveOcr, saveSettings, saveVideoOcr, VIDEO_DEFAULTS, type Settings, type StoredNote, type VideoSettings} from './store'
 
 type DetailTab = 'transcript' | 'ppt' | 'note'
 type TopTab = 'browse' | 'probe'
+
+const noop = (..._args: unknown[]) => {}
 
 interface TaskDef {
     key: string
@@ -71,7 +73,7 @@ export default function App({client}: {client: PluginClient}) {
     const [detailError, setDetailError] = useState('')
     const [lecture, setLecture] = useState<IcourseLecture | null>(null)
     const [subInfo, setSubInfo] = useState<SubInfo | null>(null)
-    const [detailTab, setDetailTab] = useState<DetailTab>('transcript')
+    const [detailTab, setDetailTab] = useState<DetailTab>('note')
     const [transcript, setTranscript] = useState<TranscriptSegment[] | null>(null)
     const [transcriptBusy, setTranscriptBusy] = useState(false)
     const [transcriptError, setTranscriptError] = useState('')
@@ -88,6 +90,10 @@ export default function App({client}: {client: PluginClient}) {
     const [generating, setGenerating] = useState(false)
     const [task, setTask] = useState<TaskState | null>(null)
     const [outlines, setOutlines] = useState<string[]>([])
+    const [queue, setQueue] = useState<{lectureId: string; status: 'queued' | 'running'}[]>([])
+    const [queueMode, setQueueMode] = useState<'serial' | 'parallel'>('serial')
+    const [queueRunning, setQueueRunning] = useState(false)
+    const [generatedNotes, setGeneratedNotes] = useState<Record<string, boolean>>({})
     const [ocrText, setOcrText] = useState<Record<string, string>>({})
     const [ocrComplete, setOcrComplete] = useState(false)
     const [elapsed, setElapsed] = useState(0)
@@ -100,6 +106,9 @@ export default function App({client}: {client: PluginClient}) {
     const abortRef = useRef<AbortController | null>(null)
     const partialRef = useRef('')
     const queueRef = useRef<TaskDef[]>([])
+    const noteQueueRef = useRef<{lectureId: string; status: 'queued' | 'running'}[]>([])
+    const queueRunningRef = useRef(false)
+    const generateRef = useRef<((target?: {course: IcourseCourse; lecture: IcourseLecture}) => Promise<void>) | null>(null)
     const taskKeyRef = useRef('')
     const taskPercentRef = useRef(0)
     const partialTimer = useRef<number | null>(null)
@@ -240,6 +249,8 @@ export default function App({client}: {client: PluginClient}) {
     function openCourse(target: IcourseCourse) {
         if (!confirmDiscard()) return
         abortRef.current?.abort()
+        noteQueueRef.current = []
+        setQueue([])
         setCourse(target)
         setLecture(null)
         setDetail(null)
@@ -265,6 +276,7 @@ export default function App({client}: {client: PluginClient}) {
             try {
                 const loaded = await api.courseDetail(target.id)
                 if (mounted.current) setDetail(loaded)
+                void refreshGeneratedNotes(target.id)
             } catch (error) {
                 if (mounted.current) setDetailError(explainError(error))
             } finally {
@@ -279,7 +291,7 @@ export default function App({client}: {client: PluginClient}) {
         abortRef.current = null
         setLecture(target)
         setSubInfo(null)
-        setDetailTab('transcript')
+        setDetailTab('note')
         setTranscript(null)
         setTranscriptError('')
         setShowAllTranscript(false)
@@ -379,12 +391,36 @@ export default function App({client}: {client: PluginClient}) {
         }
     }
 
-    async function generate() {
-        if (!course || !lecture || generating) return
-        setGenerating(true)
-        setGenerateError('')
-        setNoteMessage('')
-        setOutlines([])
+    async function generate(target?: {course: IcourseCourse; lecture: IcourseLecture}) {
+        const gCourse = target?.course ?? course
+        const gLecture = target?.lecture ?? lecture
+        const uiMode = target === undefined || (course?.id === gCourse?.id && lecture?.id === gLecture?.id)
+        const uiSetDirty = uiMode ? setDirty : noop as typeof setDirty
+        const uiSetDraft = uiMode ? setDraft : noop as typeof setDraft
+        const uiSetElapsed = uiMode ? setElapsed : noop as typeof setElapsed
+        const uiSetEta = uiMode ? setEta : noop as typeof setEta
+        const uiSetGenerateError = uiMode ? setGenerateError : noop as typeof setGenerateError
+        const uiSetGenerating = uiMode ? setGenerating : noop as typeof setGenerating
+        const uiSetNote = uiMode ? setNote : noop as typeof setNote
+        const uiSetNoteMessage = uiMode ? setNoteMessage : noop as typeof setNoteMessage
+        const uiSetNoteView = uiMode ? setNoteView : noop as typeof setNoteView
+        const uiSetOcrComplete = uiMode ? setOcrComplete : noop as typeof setOcrComplete
+        const uiSetOcrText = uiMode ? setOcrText : noop as typeof setOcrText
+        const uiSetOutlines = uiMode ? setOutlines : noop as typeof setOutlines
+        const uiSetSlideImages = uiMode ? setSlideImages : noop as typeof setSlideImages
+        const uiSetSlides = uiMode ? setSlides : noop as typeof setSlides
+        const uiSetSubInfo = uiMode ? setSubInfo : noop as typeof setSubInfo
+        const uiSetTask = uiMode ? setTask : noop as typeof setTask
+        const uiSetTranscript = uiMode ? setTranscript : noop as typeof setTranscript
+        const uiEnterTask = uiMode ? enterTask : noop
+        const uiEnsureTask = uiMode ? ensureTask : noop
+        const uiReportTask = uiMode ? reportTask : noop
+        const uiSettleTask = uiMode ? settleTask : async () => {}
+        if (!gCourse || !gLecture || (uiMode && generating)) return
+        if (uiMode) uiSetGenerating(true)
+        uiSetGenerateError('')
+        uiSetNoteMessage('')
+        uiSetOutlines([])
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
         const quick = settingsRef.current.quick === true
         const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
@@ -396,37 +432,37 @@ export default function App({client}: {client: PluginClient}) {
             {key: 'merge', title: '合并提纲', weight: 3},
             {key: 'final', title: '生成最终笔记', weight: 18}
         ]
-        enterTask('prepare')
-        reportTask(10)
-        setElapsed(0)
+        uiEnterTask('prepare')
+        uiReportTask(10)
+        uiSetElapsed(0)
         const startedAt = Date.now()
         const mark = () => {
-            if (mounted.current) setElapsed(Math.floor((Date.now() - startedAt) / 1000))
+            if (mounted.current) uiSetElapsed(Math.floor((Date.now() - startedAt) / 1000))
         }
         const controller = new AbortController()
-        abortRef.current = controller
+        if (uiMode) abortRef.current = controller
         let phase: NotePhase = 'map'
         try {
-            let slideList = slides
+            let slideList = uiMode ? slides : null
             if (slideList === null) {
                 try {
-                    slideList = await api.pptIndex(course.id, lecture.id)
-                    if (mounted.current) setSlides(slideList)
+                    slideList = await api.pptIndex(gCourse.id, gLecture.id)
+                    if (mounted.current) uiSetSlides(slideList)
                 } catch {
                     slideList = []
                 }
             }
-            let transcriptList = transcript
+            let transcriptList = uiMode ? transcript : null
             if (transcriptList === null) {
                 try {
-                    transcriptList = await api.transcript(lecture.id)
-                    if (mounted.current) setTranscript(transcriptList)
+                    transcriptList = await api.transcript(gLecture.id)
+                    if (mounted.current) uiSetTranscript(transcriptList)
                 } catch {
                     transcriptList = []
                 }
             }
 
-            await settleTask()
+            await uiSettleTask()
             let slideOcrCache: Record<string, string> | null = null
             let ocrMsPerSlide: number | null = null
             let skippedSlides = 0
@@ -466,7 +502,7 @@ export default function App({client}: {client: PluginClient}) {
             }
             const runSlideVision = async (list: PptSlide[]): Promise<PptSlide[]> => {
                 if (!list.length) return []
-                enterTask('recognize')
+                uiEnterTask('recognize')
                 const results: Record<string, string> = {}
                 const total = list.length
                 const visionStart = Date.now()
@@ -481,7 +517,7 @@ export default function App({client}: {client: PluginClient}) {
                         let data: string
                         try {
                             data = slideImages[slide.imageUrl] ?? await api.slideImageData(slide.imageUrl)
-                            if (mounted.current) setSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
+                            if (mounted.current) uiSetSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
                         } catch {
                             finished++
                             continue
@@ -492,8 +528,8 @@ export default function App({client}: {client: PluginClient}) {
                         finished++
                         if (mounted.current) {
                             mark()
-                            setEta(estimateRemaining((Date.now() - visionStart) / Math.max(1, finished), finished, total))
-                            reportTask(finished / Math.max(1, total) * 100, `截图视觉 · ${finished}/${total} 页`)
+                            uiSetEta(estimateRemaining((Date.now() - visionStart) / Math.max(1, finished), finished, total))
+                            uiReportTask(finished / Math.max(1, total) * 100, `截图视觉 · ${finished}/${total} 页`)
                         }
                     }
                 }
@@ -503,10 +539,10 @@ export default function App({client}: {client: PluginClient}) {
 
             const prepareSlideOcr = async (): Promise<Record<string, string>> => {
                 if (slideOcrCache) return slideOcrCache
-                let ocrTexts = ocrText
-                let ocrDone = ocrComplete
+                let ocrTexts = uiMode ? ocrText : {}
+                let ocrDone = uiMode ? ocrComplete : false
                 if (slideList.length > 0 && Object.keys(ocrTexts).length === 0) {
-                    const stored = await loadOcr(client, course.id, lecture.id)
+                    const stored = await loadOcr(client, gCourse.id, gLecture.id)
                     if (stored) {
                         const mapped: Record<string, string> = {}
                         for (const slide of slideList) {
@@ -515,7 +551,7 @@ export default function App({client}: {client: PluginClient}) {
                         }
                         if (Object.keys(mapped).length > 0) {
                             ocrTexts = mapped
-                            if (mounted.current) setOcrText(mapped)
+                            if (mounted.current) uiSetOcrText(mapped)
                             ocrDone = slideList.every(slide => Object.hasOwn(mapped, slide.imageUrl))
                         }
                     }
@@ -538,7 +574,7 @@ export default function App({client}: {client: PluginClient}) {
                                 if (cached) return cached
                                 try {
                                     const data = await api.slideImageData(slide.imageUrl)
-                                    if (mounted.current) setSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
+                                    if (mounted.current) uiSetSlideImages(prev => ({...prev, [slide.imageUrl]: data}))
                                     return data
                                 } catch (error) {
                                     throw new Error(`读取课件第 ${slide.order} 页图片失败：${explainError(error)}`)
@@ -549,16 +585,16 @@ export default function App({client}: {client: PluginClient}) {
                                 mark()
                                 const fresh = doneBefore + (info.done ? info.index : Math.max(0, info.index - 1))
                                 const done = offset + fresh
-                                reportTask(done / Math.max(1, total) * 100, `OCR · ${Math.min(total, offset + doneBefore + info.index)}/${total} 页${sampleNote}`)
+                                uiReportTask(done / Math.max(1, total) * 100, `OCR · ${Math.min(total, offset + doneBefore + info.index)}/${total} 页${sampleNote}`)
                                 if (fresh > 0) {
                                     ocrMsPerSlide = (Date.now() - ocrStart) / fresh
-                                    setEta(estimateRemaining(ocrMsPerSlide, done, total))
+                                    uiSetEta(estimateRemaining(ocrMsPerSlide, done, total))
                                 }
                             },
                             onSlideText: (slide, text) => {
                                 localOcr[slide.imageUrl] = text
                                 if (!mounted.current) return
-                                setOcrText(prev => ({...prev, [slide.imageUrl]: text}))
+                                uiSetOcrText(prev => ({...prev, [slide.imageUrl]: text}))
                             },
                             onSkipped: () => {
                                 skippedSlides++
@@ -566,9 +602,9 @@ export default function App({client}: {client: PluginClient}) {
                         })
                     }
                     if (pending.length > 0) {
-                        ensureTask('recognize')
+                        uiEnsureTask('recognize')
                         ocrStart = Date.now()
-                        setEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
+                        uiSetEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
                         const earlySample = 10
                         let processed = 0
                         if (pending.length > earlySample && videoCapable && videoSettings.mode === 'auto') {
@@ -582,15 +618,15 @@ export default function App({client}: {client: PluginClient}) {
                         }
                     }
                     if (!slideOcrRejected) {
-                        await settleTask()
+                        await uiSettleTask()
                         ocrTexts = localOcr
-                        if (mounted.current) setOcrComplete(true)
+                        if (mounted.current) uiSetOcrComplete(true)
                         const byOrder: Record<string, string> = {}
                         for (const slide of chosen) {
                             const value = ocrTexts[slide.imageUrl]
                             if (typeof value === 'string') byOrder[String(slide.order)] = value
                         }
-                        void saveOcr(client, course.id, lecture.id, byOrder).catch(() => undefined)
+                        void saveOcr(client, gCourse.id, gLecture.id, byOrder).catch(() => undefined)
                     } else {
                         ocrTexts = localOcr
                     }
@@ -600,25 +636,25 @@ export default function App({client}: {client: PluginClient}) {
             }
             let autoSkipVideo = false
             if (videoCapable && videoSettings.mode === 'auto' && slideList.length > 0) {
-                enterTask('recognize')
+                uiEnterTask('recognize')
                 const previewOcr = await prepareSlideOcr()
                 autoSkipVideo = !slideOcrRejected && await slideOcrAcceptableDeep(slideList.map(slide => previewOcr[slide.imageUrl] ?? slide.text ?? ''))
             }
-            if (!videoCapable) enterTask('recognize')
+            if (!videoCapable) uiEnterTask('recognize')
             let videoSlides: PptSlide[] | null = null
             let videoNote = ''
             if (videoCapable && !autoSkipVideo) {
-                enterTask('capture')
+                uiEnterTask('capture')
                 try {
-                    let info = subInfo
+                    let info = uiMode ? subInfo : null
                     if (!info) {
-                        info = await api.subInfo(course.id, lecture.id)
-                        if (mounted.current) setSubInfo(info)
+                        info = await api.subInfo(gCourse.id, gLecture.id)
+                        if (mounted.current) uiSetSubInfo(info)
                     }
                     const videoUrl = info.videoUrl
                     if (!videoUrl) throw new Error('该讲次没有可用的视频地址')
                     const videoMode = `${videoSettings.mode}:${videoSettings.scope}`
-                    const cached = await loadVideoOcr(client, course.id, lecture.id, videoUrl, videoMode)
+                    const cached = await loadVideoOcr(client, gCourse.id, gLecture.id, videoUrl, videoMode)
                     if (cached && Object.keys(cached).length > 0) {
                         videoSlides = Object.entries(cached).map(([key, text], index) => {
                             const seconds = Number(key)
@@ -629,9 +665,9 @@ export default function App({client}: {client: PluginClient}) {
                         })
                         videoNote = ''
                     } else {
-                        if (mounted.current) reportTask(2, '打开视频…')
+                        if (mounted.current) uiReportTask(2, '打开视频…')
                         const opened = await client.media.open({url: videoUrl, auth: 'fudan-uis'})
-                        if (mounted.current) reportTask(5)
+                        if (mounted.current) uiReportTask(5)
                         const captureStart = Date.now()
                         const frames = await captureKeyframes(opened.src, {
                             intervalSec: videoSettings.intervalSec,
@@ -642,8 +678,8 @@ export default function App({client}: {client: PluginClient}) {
                                 if (!mounted.current) return
                                 mark()
                                 const done = Math.max(0, info2.index - 1)
-                                if (done > 0) setEta(estimateRemaining((Date.now() - captureStart) / done, done, info2.count))
-                                reportTask(done / Math.max(1, info2.count) * 100, `第 ${info2.index}/${info2.count} 个采样点`)
+                                if (done > 0) uiSetEta(estimateRemaining((Date.now() - captureStart) / done, done, info2.count))
+                                uiReportTask(done / Math.max(1, info2.count) * 100, `第 ${info2.index}/${info2.count} 个采样点`)
                             }
                         })
                         if (!frames.length) throw new Error('没有取到关键帧')
@@ -651,14 +687,14 @@ export default function App({client}: {client: PluginClient}) {
                             order: index + 1, seconds: frame.seconds, at: clock(frame.seconds), imageUrl: frame.dataUrl,
                             label: `视频帧 ${clock(frame.seconds)}`
                         }))
-                        await settleTask()
-                        enterTask('recognize')
+                        await uiSettleTask()
+                        uiEnterTask('recognize')
                         const texts: Record<string, string> = {}
                         const sendVision = async (list: PptSlide[], prefix: string, base: number, span: number) => {
                             const visionStart = Date.now()
                             let boardRegion: BoardRegion | null = null
                             if (videoSettings.scope === 'board') {
-                                if (mounted.current) reportTask(base, '框选黑板范围…')
+                                if (mounted.current) uiReportTask(base, '框选黑板范围…')
                                 boardRegion = await detectBoardRegion(client, list[0].imageUrl, controller.signal).catch(() => null)
                             }
                             let finished = 0
@@ -682,8 +718,8 @@ export default function App({client}: {client: PluginClient}) {
                                     if (mounted.current) {
                                         mark()
                                         const per = (Date.now() - visionStart) / Math.max(1, finished)
-                                        setEta(estimateRemaining(per, finished, list.length))
-                                        reportTask(base + finished / Math.max(1, list.length) * span, `${prefix} ${finished}/${list.length} 帧`)
+                                        uiSetEta(estimateRemaining(per, finished, list.length))
+                                        uiReportTask(base + finished / Math.max(1, list.length) * span, `${prefix} ${finished}/${list.length} 帧`)
                                     }
                                 }
                             }
@@ -700,8 +736,8 @@ export default function App({client}: {client: PluginClient}) {
                                     if (!mounted.current) return
                                     mark()
                                     const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
-                                    if (done > 0) setEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
-                                    reportTask(done / Math.max(1, pseudo.length) * 100, `OCR · ${Math.min(pseudo.length, info3.index)}/${pseudo.length} 帧`)
+                                    if (done > 0) uiSetEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
+                                    uiReportTask(done / Math.max(1, pseudo.length) * 100, `OCR · ${Math.min(pseudo.length, info3.index)}/${pseudo.length} 帧`)
                                 },
                                 onSlideText: (slide, text) => {
                                     texts[String(slide.seconds ?? 0)] = text
@@ -719,8 +755,8 @@ export default function App({client}: {client: PluginClient}) {
                                         if (!mounted.current) return
                                         mark()
                                         const fresh = scanned + (info3.done ? info3.index : Math.max(0, info3.index - 1))
-                                        if (fresh > 0) setEta(estimateRemaining((Date.now() - ocrStart) / fresh, fresh, pseudo.length))
-                                        reportTask(fresh / Math.max(1, pseudo.length) * 50, `OCR 预筛 · ${Math.min(pseudo.length, fresh)}/${pseudo.length} 帧`)
+                                        if (fresh > 0) uiSetEta(estimateRemaining((Date.now() - ocrStart) / fresh, fresh, pseudo.length))
+                                        uiReportTask(fresh / Math.max(1, pseudo.length) * 50, `OCR 预筛 · ${Math.min(pseudo.length, fresh)}/${pseudo.length} 帧`)
                                     },
                                     onSlideText: (slide, text, confidence) => {
                                         const key = String(slide.seconds ?? 0)
@@ -742,22 +778,22 @@ export default function App({client}: {client: PluginClient}) {
                             if (probeGood > 0 && probe < pseudo.length) {
                                 await runFrameOcr(pseudo.slice(probe))
                             } else if (probeGood === 0 && probe < pseudo.length && mounted.current) {
-                                reportTask(50, `OCR 试判 ${probe} 帧全差，跳过预筛 → 直接视觉`)
+                                uiReportTask(50, `OCR 试判 ${probe} 帧全差，跳过预筛 → 直接视觉`)
                             }
                             const weak = pseudo.filter(isWeakFrame)
                             if (weak.length > 0) {
                                 await sendVision(weak, `OCR 差帧视觉（OCR 好帧 ${pseudo.length - weak.length}）`, 50, 50)
                             }
                         }
-                        await saveVideoOcr(client, course.id, lecture.id, videoUrl, videoMode, texts)
+                        await saveVideoOcr(client, gCourse.id, gLecture.id, videoUrl, videoMode, texts)
                         videoSlides = pseudo.map(slide => ({...slide, text: texts[String(slide.seconds ?? 0)] ?? ''}))
-                        await settleTask()
+                        await uiSettleTask()
                     }
                 } catch (error) {
                     if (controller.signal.aborted) throw error
                     videoSlides = null
                     videoNote = `视频抽帧失败，已回退课件截图：${explainError(error)}`
-                    enterTask('recognize')
+                    uiEnterTask('recognize')
                 }
             }
             if (videoSlides) {
@@ -784,39 +820,39 @@ export default function App({client}: {client: PluginClient}) {
             let finalStart = 0
             const tailEstimate = settingsRef.current.lastFinalMs ?? 40000
             const classification = classifyCourse({
-                title: detail?.title ?? course.title,
-                college: detail?.department ?? course.department,
+                title: detail?.title ?? gCourse.title,
+                college: detail?.department ?? gCourse.department,
                 code: detail?.code
             })
-            const markdown = await generateNotes(lecture.title, material.segments, client.llm, {
+            const markdown = await generateNotes(gLecture.title, material.segments, client.llm, {
                 signal: controller.signal,
                 onProgress: info => {
                     phase = info.phase
                     if (!mounted.current) return
                     mark()
                     if (info.phase === 'map') {
-                        ensureTask('draft')
+                        uiEnsureTask('draft')
                         chunkCount = info.count
                         if (mapStart === 0) mapStart = Date.now()
                         const completed = info.index
                         const measured = (Date.now() - mapStart) / Math.max(1, completed)
                         if (measured > 50) chunkMs = measured
                         const perChunk = chunkMs ?? settingsRef.current.lastChunkMs ?? 15000
-                        setEta(estimateRemaining(perChunk, completed, info.count, tailEstimate))
-                        reportTask(completed / Math.max(1, info.count) * 100, `第 ${completed}/${info.count} 段`)
+                        uiSetEta(estimateRemaining(perChunk, completed, info.count, tailEstimate))
+                        uiReportTask(completed / Math.max(1, info.count) * 100, `第 ${completed}/${info.count} 段`)
                     } else if (info.phase === 'merge') {
-                        ensureTask('merge')
+                        uiEnsureTask('merge')
                         if (mergeStart === 0) mergeStart = Date.now()
                         const completed = info.index - 1
                         const perMerge = completed > 0 ? (Date.now() - mergeStart) / completed : (chunkMs ?? settingsRef.current.lastChunkMs ?? 15000)
-                        setEta(estimateRemaining(perMerge, completed, info.count, tailEstimate))
-                        reportTask(completed / Math.max(1, info.count) * 100, `第 ${info.index}/${info.count} 段`)
+                        uiSetEta(estimateRemaining(perMerge, completed, info.count, tailEstimate))
+                        uiReportTask(completed / Math.max(1, info.count) * 100, `第 ${info.index}/${info.count} 段`)
                     } else {
                         if (finalStart === 0) finalStart = Date.now()
-                        ensureTask('final')
-                        setNoteView('preview')
-                        setEta(null)
-                        reportTask(5, '生成中…')
+                        uiEnsureTask('final')
+                        uiSetNoteView('preview')
+                        uiSetEta(null)
+                        uiReportTask(5, '生成中…')
                     }
                 },
                 onPartial: text => {
@@ -825,18 +861,18 @@ export default function App({client}: {client: PluginClient}) {
                         mark()
                         const finalExpected = Math.max(1000, settingsRef.current.lastFinalMs ?? 40000)
                         const finalFraction = Math.min(0.98, (Date.now() - finalStart) / finalExpected)
-                        reportTask(Math.min(96, 5 + finalFraction * 90), `已写 ${text.length} 字`)
-                        setEta(Math.max(0, finalExpected * (1 - finalFraction)))
+                        uiReportTask(Math.min(96, 5 + finalFraction * 90), `已写 ${text.length} 字`)
+                        uiSetEta(Math.max(0, finalExpected * (1 - finalFraction)))
                         if (partialTimer.current === null) {
                             partialTimer.current = window.setTimeout(() => {
                                 partialTimer.current = null
-                                if (mounted.current) setDraft(partialRef.current)
+                                if (mounted.current) uiSetDraft(partialRef.current)
                             }, 120)
                         }
                     }
                 },
                 onOutline: (index, outline) => {
-                    if (mounted.current) setOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
+                    if (mounted.current) uiSetOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
                 }
             }, classification, quick)
             if (partialTimer.current !== null) {
@@ -845,18 +881,19 @@ export default function App({client}: {client: PluginClient}) {
             }
             if (finalStart > 0) finalMs = Date.now() - finalStart
             if (!mounted.current) return
-            setDraft(markdown)
-            setDirty(false)
-            setNoteView('preview')
-            setEta(null)
+            uiSetDraft(markdown)
+            uiSetDirty(false)
+            uiSetNoteView('preview')
+            uiSetEta(null)
             const stored: StoredNote = {
                 markdown,
                 updatedAt: new Date().toISOString(),
                 fingerprint: material.fingerprint,
                 source: material.source,
-                title: lecture.title
+                title: gLecture.title
             }
-            await saveNote(client, course.id, lecture.id, stored, quick)
+            await saveNote(client, gCourse.id, gLecture.id, stored, quick)
+            void refreshGeneratedNotes(gCourse.id)
             if (ocrMsPerSlide !== null || chunkMs !== null || finalMs !== null || chunkCount > 0) {
                 persist({
                     ...(ocrMsPerSlide !== null ? {lastOcrMsPerSlide: Math.round(ocrMsPerSlide)} : {}),
@@ -866,26 +903,100 @@ export default function App({client}: {client: PluginClient}) {
                 })
             }
             if (mounted.current) {
-                setNote(stored)
-                reportTask(100, '完成')
+                uiSetNote(stored)
+                uiReportTask(100, '完成')
                 const visual = videoSlides ? '视频关键帧' : '课件文字'
                 const label = material.source === 'mixed' ? `${visual} + 文字稿` : material.source === 'ppt' ? visual : '文字稿'
                 const strategyNote = classification.college ? `${classification.family}·${classification.college}` : `${classification.family}类`
                 const extra = [skippedSlides > 0 ? `跳过 ${skippedSlides} 页读取失败的课件` : '', videoNote].filter(Boolean).join('；')
-                setNoteMessage(`已用${label}生成并保存（分类：${strategyNote}）${extra ? `（${extra}）` : ''}`)
+                uiSetNoteMessage(`已用${label}生成并保存（分类：${strategyNote}）${extra ? `（${extra}）` : ''}`)
             }
         } catch (error) {
             if (!mounted.current) return
-            setTask(null)
-            setEta(null)
-            setGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
+            uiSetTask(null)
+            uiSetEta(null)
+            uiSetGenerateError(controller.signal.aborted ? '已取消生成' : explainError(error))
         } finally {
             if (partialTimer.current !== null) {
                 window.clearTimeout(partialTimer.current)
                 partialTimer.current = null
             }
-            if (mounted.current) setGenerating(false)
-            abortRef.current = null
+            if (mounted.current) uiSetGenerating(false)
+            if (uiMode) abortRef.current = null
+        }
+    }
+
+    generateRef.current = generate
+
+    async function refreshGeneratedNotes(courseId?: string) {
+        const id = courseId ?? course?.id
+        if (!id) return
+        try {
+            const keys = await client.storage.keys()
+            const prefix = noteKey(id, '')
+            const map: Record<string, boolean> = {}
+            for (const key of keys) {
+                if (!key.startsWith(prefix)) continue
+                const lectureId = key.slice(prefix.length).split(':')[0]
+                if (lectureId) map[lectureId] = true
+            }
+            if (mounted.current) setGeneratedNotes(map)
+        } catch {
+            /* status read failures are ignored */
+        }
+    }
+
+    function enqueueLecture(lectureId: string) {
+        if (noteQueueRef.current.some(item => item.lectureId === lectureId)) return
+        noteQueueRef.current = [...noteQueueRef.current, {lectureId, status: 'queued'}]
+        setQueue(noteQueueRef.current)
+    }
+
+    function clearQueue() {
+        if (queueRunningRef.current) return
+        noteQueueRef.current = []
+        setQueue([])
+    }
+
+    async function runQueue() {
+        if (queueRunningRef.current) return
+        if (!course || !detail) return
+        queueRunningRef.current = true
+        if (mounted.current) setQueueRunning(true)
+        const workerCount = queueMode === 'parallel' ? 2 : 1
+        const setItemStatus = (lectureId: string, status: 'queued' | 'running') => {
+            noteQueueRef.current = noteQueueRef.current.map(item => item.lectureId === lectureId ? {...item, status} : item)
+            setQueue(noteQueueRef.current)
+        }
+        const remove = (lectureId: string) => {
+            noteQueueRef.current = noteQueueRef.current.filter(item => item.lectureId !== lectureId)
+            setQueue(noteQueueRef.current)
+        }
+        const takeNext = () => {
+            const next = noteQueueRef.current.find(item => item.status === 'queued')
+            if (!next) return null
+            setItemStatus(next.lectureId, 'running')
+            return next
+        }
+        const worker = async () => {
+            while (true) {
+                const task = takeNext()
+                if (!task) return
+                const lectureObj = detail.lectures.find(item => item.id === task.lectureId)
+                try {
+                    if (lectureObj) await generateRef.current?.({course, lecture: lectureObj})
+                } catch {
+                    /* generate records its own error */
+                }
+                remove(task.lectureId)
+                void refreshGeneratedNotes(course.id)
+            }
+        }
+        try {
+            await Promise.all(Array.from({length: workerCount}, () => worker()))
+        } finally {
+            queueRunningRef.current = false
+            if (mounted.current) setQueueRunning(false)
         }
     }
 
@@ -1069,15 +1180,31 @@ export default function App({client}: {client: PluginClient}) {
                         {detailBusy && <p className="hint">正在读取讲次…</p>}
                         {detailError && <p className="error" role="alert">{detailError}</p>}
                         {detail && detail.lectures.length === 0 && !detailBusy && <p className="hint">这门课暂无讲次</p>}
-                        <ul className="list">
-                            {detail?.lectures.map(item => (
-                                <li key={item.id}>
+                                                {queue.length > 0 && (
+                            <div className="queue-bar">
+                                <span>队列 {queue.length} 项{queueRunning ? '（运行中）' : ''}</span>
+                                <select value={queueMode} disabled={queueRunning} onChange={event => setQueueMode(event.target.value as 'serial' | 'parallel')}>
+                                    <option value="serial">顺序</option>
+                                    <option value="parallel">并发</option>
+                                </select>
+                                <button disabled={queueRunning} onClick={() => void runQueue()}>开始</button>
+                                <button disabled={queueRunning} onClick={clearQueue}>清空</button>
+                            </div>
+                        )}
+<ul className="list">
+                                                        {detail?.lectures.map(item => {
+                                const queued = queue.find(entry => entry.lectureId === item.id)
+                                const status = queued?.status === 'running' ? '生成中' : queued ? '排队中' : (generatedNotes[item.id] ? '已生成' : '未生成')
+                                const statusClass = queued?.status === 'running' ? 'running' : queued ? 'queued' : (generatedNotes[item.id] ? 'done' : 'none')
+                                return (
+                                <li key={item.id} className="lecture-row">
                                     <button className={lecture?.id === item.id ? 'item active' : 'item'} onClick={() => openLecture(item)}>
                                         <b>{item.title}</b>
-                                        <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'}</small>
+                                        <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'} · <span className={'lecture-state ' + statusClass}>{status}</span></small>
                                     </button>
+                                    <button className="queue-add" title={queued ? '已在队列中' : '加入生成队列'} disabled={!!queued} onClick={() => enqueueLecture(item.id)}>＋</button>
                                 </li>
-                            ))}
+                            )})}
                         </ul>
                     </section>
 
@@ -1147,6 +1274,7 @@ export default function App({client}: {client: PluginClient}) {
                                     <div className="tab-body">
                                         <div className="toolbar">
                                             <button className="primary" disabled={generating} onClick={() => void generate()}>生成课堂笔记</button>
+                                            <button disabled={generating} onClick={() => { if (lecture) enqueueLecture(lecture.id) }}>加入队列</button>
                                             <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤800 字的要点清单">
                                                 <input type="checkbox" checked={settings.quick === true} disabled={generating}
                                                        onChange={event => {
