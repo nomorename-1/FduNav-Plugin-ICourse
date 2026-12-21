@@ -26,7 +26,6 @@ import {estimateRemaining, formatEta} from './notes/eta'
 import {loadNote, loadOcr, loadSettings, loadVideoOcr, noteKey, normalizeVideoSettings, saveNote, saveOcr, saveSettings, saveVideoOcr, VIDEO_DEFAULTS, type Settings, type StoredNote, type VideoSettings} from './store'
 
 type DetailTab = 'transcript' | 'ppt' | 'note'
-type TopTab = 'browse' | 'probe'
 
 const noop = (..._args: unknown[]) => {}
 
@@ -102,7 +101,6 @@ function sampleSlides(slides: PptSlide[], limit: number): PptSlide[] {
 
 export default function App({client}: {client: PluginClient}) {
     const api = useMemo(() => createIcourseApi(client), [client])
-    const [topTab, setTopTab] = useState<TopTab>('browse')
     const [mode, setMode] = useState<'mine' | 'search'>('mine')
     const [settings, setSettings] = useState<Settings>({})
     const [terms, setTerms] = useState<TermInfo[] | null>(null)
@@ -148,6 +146,7 @@ export default function App({client}: {client: PluginClient}) {
     const [openError, setOpenError] = useState('')
     const [settingsOpen, setSettingsOpen] = useState(false)
     const [sectionsOpen, setSectionsOpen] = useState(false)
+    const [diagnoseOpen, setDiagnoseOpen] = useState(false)
     const [sectionDraft, setSectionDraft] = useState<{zh: string[]; en: string[]}>({zh: [], en: []})
     const [downloadBusy, setDownloadBusy] = useState(false)
     const [videoDraft, setVideoDraft] = useState<VideoSettings>(VIDEO_DEFAULTS)
@@ -1167,36 +1166,24 @@ export default function App({client}: {client: PluginClient}) {
 
     return (
         <div className="app">
-            <header className="topbar">
-                <h1>iCourse 课堂笔记</h1>
-                <nav className="tabs">
-                    <button className={topTab === 'browse' ? 'tab active' : 'tab'} onClick={() => setTopTab('browse')}>课程</button>
-                    <button className={topTab === 'probe' ? 'tab active' : 'tab'} onClick={() => setTopTab('probe')}>诊断</button>
-                    <button className="tab" onClick={() => {
-                        setVideoDraft(normalizeVideoSettings(settingsRef.current.video))
-                        setSettingsOpen(true)
-                    }}>高级设置</button>
-                </nav>
-            </header>
             {settingsOpen && (
                 <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
                     <div className="modal" role="dialog" aria-modal="true" aria-label="高级设置" onClick={event => event.stopPropagation()}>
                         <h2>高级设置</h2>
-                        {!mediaCapable && <p className="modal-note">当前宿主未提供媒体访问能力，将只使用课件识别</p>}
                         <label className="setting-row">
-                            <span>板书识别设置</span>
+                            <span title="板书直接用视觉模型识别视频帧，自动框选黑板区域（失败取整帧）；视频抽帧失败会回退课件截图。">板书识别设置</span>
                             <select className="wide" value={mediaCapable ? videoDraft.boardMode : 'auto'} disabled={!mediaCapable}
+                                    title={mediaCapable ? undefined : '当前宿主未提供媒体访问能力，将只使用课件识别'}
                                     onChange={event => setVideoDraft(prev => ({...prev, boardMode: event.target.value as VideoSettings['boardMode']}))}>
                                 <option value="auto">自动（PPT 相关度低或大量重复时才抽帧读取板书）</option>
                                 <option value="force">强制识别板书（同时识别 PPT 与课程板书）</option>
                             </select>
                         </label>
-                        <label className="setting-row">
+                        <label className="setting-row" title="课件与文字稿的术语重合率低于此值即判 PPT 相关度低：课件 OCR 差时改用视觉模型识别截图，自动模式下相关度低或大量重复时抽帧识别板书">
                             <span>相关度阈值</span>
                             <input type="number" min={0} max={1} step={0.01} value={videoDraft.relevance}
                                    onChange={event => setVideoDraft(prev => ({...prev, relevance: Number(event.target.value)}))}/>
                         </label>
-                        <p className="modal-note">课件与文字稿的术语重合率低于此值即判 PPT 相关度低：课件 OCR 差时改用视觉模型识别截图，自动模式下相关度低或大量重复时抽帧识别板书</p>
                         <label className="setting-row">
                             <span>采样间隔（秒）</span>
                             <select value={videoDraft.intervalSec} disabled={!mediaCapable}
@@ -1216,7 +1203,6 @@ export default function App({client}: {client: PluginClient}) {
                             <input type="number" min={10} max={400} value={videoDraft.maxFrames} disabled={!mediaCapable}
                                    onChange={event => setVideoDraft(prev => ({...prev, maxFrames: Number(event.target.value)}))}/>
                         </label>
-                        <p className="modal-note">板书直接用视觉模型识别视频帧，自动框选黑板区域（失败取整帧）；视频抽帧失败会回退课件截图。</p>
                         <div className="modal-actions">
                             <button className="primary" onClick={() => {
                                 persist({video: normalizeVideoSettings(mediaCapable ? videoDraft : {...videoDraft, boardMode: 'auto'})})
@@ -1233,7 +1219,7 @@ export default function App({client}: {client: PluginClient}) {
                 <div className="modal-backdrop" onClick={() => setSectionsOpen(false)}>
                     <div className="modal" role="dialog" aria-modal="true" aria-label="笔记板块" onClick={event => event.stopPropagation()}>
                         <h2>笔记板块</h2>
-                        <p className="modal-note">中文学科板块（{sectionFamily}类）</p>
+                        <h3 className="modal-section">中文学科板块（{sectionFamily}类）</h3>
                         {noteSections(sectionFamily).map(section => (
                             <label key={`zh-${section}`} className="setting-row">
                                 <span>{section}</span>
@@ -1242,7 +1228,7 @@ export default function App({client}: {client: PluginClient}) {
                                        onChange={() => toggleSection('zh', section)}/>
                             </label>
                         ))}
-                        <p className="modal-note">英文模板板块（English）</p>
+                        <h3 className="modal-section">英文模板板块（English）</h3>
                         {EN_SECTIONS.map(section => (
                             <label key={`en-${section}`} className="setting-row">
                                 <span>{section}</span>
@@ -1260,216 +1246,252 @@ export default function App({client}: {client: PluginClient}) {
                 </div>
             )}
 
-            {topTab === 'probe' ? <ProbePanel client={client} /> : (
-                <div className="columns">
-                    <section className="pane courses">
-                        <div className="pane-head">
-                            <h2>课程</h2>
-                            <button onClick={() => void (mode === 'mine' ? loadMyCourses() : runSearch())} disabled={coursesBusy}>{coursesBusy ? '读取中…' : '刷新'}</button>
+            {diagnoseOpen && (
+                <div className="modal-backdrop" onClick={() => setDiagnoseOpen(false)}>
+                    <div className="modal" role="dialog" aria-modal="true" aria-label="诊断" onClick={event => event.stopPropagation()}>
+                        <h2>诊断</h2>
+                        <ProbePanel client={client} />
+                        <div className="modal-actions">
+                            <button onClick={() => setDiagnoseOpen(false)}>关闭</button>
                         </div>
-                        <div className="tags">
-                            <button className={mode === 'mine' ? 'tag active' : 'tag'} onClick={() => switchMode('mine')}>我的课程</button>
-                            <button className={mode === 'search' ? 'tag active' : 'tag'} onClick={() => switchMode('search')}>全站搜索</button>
-                        </div>
+                    </div>
+                </div>
+            )}
+
+            <div className="columns">
+                <section className="pane courses" aria-busy={coursesBusy}>
+                    <div className="pane-head">
+                        <h2>课程</h2>
+                        <button className="icon-button" aria-label="刷新" title="刷新" onClick={() => void (mode === 'mine' ? loadMyCourses() : runSearch())} disabled={coursesBusy}>
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M20 11a8 8 0 1 0-2.34 5.66" />
+                                <path d="M20 4v7h-7" />
+                            </svg>
+                        </button>
+                    </div>
+                    <div className="tags" role="group" aria-label="课程来源">
+                        <button className={mode === 'mine' ? 'tag active' : 'tag'} aria-pressed={mode === 'mine'} onClick={() => switchMode('mine')}>我的课程</button>
+                        <button className={mode === 'search' ? 'tag active' : 'tag'} aria-pressed={mode === 'search'} onClick={() => switchMode('search')}>全站搜索</button>
+                    </div>
+                    <div className="pane-controls">
                         {mode === 'search' && (terms && terms.length > 0
                             ? <select className="term-select" value={term} disabled={termsBusy} onChange={event => setTerm(event.target.value)}>
                                 {terms.map(item => <option key={item.term} value={item.term}>{item.name || item.term}（{item.total} 门）</option>)}
                               </select>
-                            : <p className="hint">{termsBusy ? '正在探测学期…' : '暂未探测到学期'}</p>)}
-                        <input className="search" type="search" placeholder={mode === 'mine' ? '在我的课程中筛选' : '输入课程名/教师后点「刷新」搜索'} value={filter}
+                            : <select className="term-select" disabled aria-busy={termsBusy}>
+                                <option>{termsBusy ? '正在探测学期…' : '暂未探测到学期'}</option>
+                              </select>)}
+                        <input className="search" type="search" placeholder={mode === 'mine' ? '在我的课程中筛选' : '输入课程名/教师后刷新搜索'} value={filter}
                             onChange={event => setFilter(event.target.value)} />
-                        {coursesError && <p className="error" role="alert">{coursesError}</p>}
-                        {coursesBusy && <p className="hint">正在读取课程…</p>}
-                        <ul className="list">
-                            {visibleCourses.map(item => (
-                                <li key={item.id}>
-                                    <button className={course?.id === item.id ? 'item active' : 'item'}
-                                        onClick={() => openCourse(item)}>
-                                        <b>{item.title}</b>
-                                        <small>{[item.teacher, item.department].filter(Boolean).join(' · ') || '—'}</small>
-                                    </button>
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
+                    </div>
+                    {coursesError && <p className="error" role="alert">{coursesError}</p>}
+                    <ul className="list">
+                        {visibleCourses.map(item => (
+                            <li key={item.id}>
+                                <button className={course?.id === item.id ? 'item active' : 'item'} aria-pressed={course?.id === item.id}
+                                    onClick={() => openCourse(item)}>
+                                    <b>{item.title}</b>
+                                    <small>{[item.teacher, item.department].filter(Boolean).join(' · ') || '—'}</small>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
 
-                    <section className="pane lectures">
-                        <div className="pane-head">
-                            <span className="pane-title">
-                                <h2>讲次</h2>
-                                {queue.length > 0 && (
-                                    <span className="queue-anchor">
-                                        <button className="queue-entry" onClick={() => setQueueOpen(value => !value)}>队列 {queue.length}{queueRunning ? '（运行中）' : ''}</button>
-                                        {queueOpen && (
-                                            <div className="queue-float-panel">
-                                                {queue.map(item => (
-                                                    <div key={item.id} className="queue-float-item">
-                                                        <span className="queue-float-name">{item.course.title} · {item.lecture.title}</span>
-                                                        <span className={'lecture-state ' + (item.status === 'running' ? 'running' : 'queued')}>{item.status === 'running' ? '生成中' : '排队中'}</span>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </span>
-                                )}
-                            </span>
-                            {detail && <small>{detail.title}</small>}
-                        </div>
-                        {!course && <p className="hint">先选择一门课程</p>}
-                        {detailBusy && <p className="hint">正在读取讲次…</p>}
-                        {detailError && <p className="error" role="alert">{detailError}</p>}
-                        {detail && detail.lectures.length === 0 && !detailBusy && <p className="hint">这门课暂无讲次</p>}
-                                                <ul className="list">
-                                                        {orderedLectures.map(item => {
-                                const queued = queue.find(entry => entry.courseId === course?.id && entry.lectureId === item.id)
-                                const status = queued?.status === 'running' ? '生成中' : queued ? '排队中' : (generatedNotes[item.id] ? '已生成' : '未生成')
-                                const statusClass = queued?.status === 'running' ? 'running' : queued ? 'queued' : (generatedNotes[item.id] ? 'done' : 'none')
-                                return (
-                                <li key={item.id} className="lecture-row">
-                                    <button className={(lecture?.id === item.id ? 'item active' : 'item') + (queued?.status === 'running' ? ' running-card' : '')} onClick={() => openLecture(item)}>
-                                        <b>{item.title}</b>
-                                        <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''} · {item.playback === '1' ? '有回放' : '暂无回放'}</small>
-                                    </button>
-                                    <span className={'lecture-state ' + statusClass}>{status}</span>
-                                </li>
-                            )})}
-                        </ul>
-                    </section>
-
-                    <section className="pane detail">
-                        {!lecture ? <p className="hint">选择讲次后查看文字稿、课件并生成笔记</p> : (
-                            <>
-                                <div className="detail-head">
-                                    <div>
-                                        <h2>{lecture.title}</h2>
-                                        <small>{[course?.title, lecture.date, lecture.lecturer, subInfo?.duration ? `视频 ${clock(subInfo.duration)}` : null].filter(Boolean).join(' · ')}</small>
-                                    </div>
-                                    <button onClick={() => void openOriginal()}>打开 iCourse 原页</button>
+                <section className="pane lectures" aria-busy={detailBusy}>
+                    <div className="pane-head">
+                        <span className="pane-title">
+                            <h2>讲次</h2>
+                            {queue.length > 0 && (
+                                <button className="queue-entry" aria-expanded={queueOpen} onClick={() => setQueueOpen(value => !value)}>队列 {queue.length}{queueRunning ? '（运行中）' : ''}</button>
+                            )}
+                        </span>
+                    </div>
+                    {queueOpen && queue.length > 0 && (
+                        <div className="queue-panel" role="region" aria-label="生成队列">
+                            {queue.map(item => (
+                                <div key={item.id} className="queue-item">
+                                    <span className="queue-name">{item.course.title} · {item.lecture.title}</span>
+                                    <span className={'lecture-state ' + (item.status === 'running' ? 'running' : 'queued')}>{item.status === 'running' ? '生成中' : '排队中'}</span>
                                 </div>
-                                {openError && <p className="error" role="alert">{openError}</p>}
-                                <nav className="tabs">
-                                    <button className={detailTab === 'transcript' ? 'tab active' : 'tab'} onClick={() => changeTab('transcript')}>文字稿</button>
-                                    <button className={detailTab === 'ppt' ? 'tab active' : 'tab'} onClick={() => changeTab('ppt')}>课件 PPT</button>
-                                    <button className={detailTab === 'note' ? 'tab active' : 'tab'} onClick={() => changeTab('note')}>笔记</button>
-                                </nav>
+                            ))}
+                        </div>
+                    )}
+                    {!course && <p className="empty-state">先选择一门课程</p>}
+                    {detailBusy && <p className="status" role="status">正在读取讲次…</p>}
+                    {detailError && <p className="error" role="alert">{detailError}</p>}
+                    {detail && detail.lectures.length === 0 && !detailBusy && <p className="empty-state">这门课暂无讲次</p>}
+                    <ul className="list">
+                        {orderedLectures.map(item => {
+                            const queued = queue.find(entry => entry.courseId === course?.id && entry.lectureId === item.id)
+                            const generated = generatedNotes[item.id] === true
+                            const status = queued?.status === 'running' ? '生成中' : queued ? '排队中' : generated ? '已生成' : (item.playback === '1' ? '可生成' : '')
+                            const statusClass = queued?.status === 'running' ? 'running' : queued ? 'queued' : (generated ? 'done' : '')
+                            return (
+                            <li key={item.id} className="lecture-row">
+                                <button className={(lecture?.id === item.id ? 'item active' : 'item') + (queued?.status === 'running' ? ' running-card' : '')} aria-pressed={lecture?.id === item.id} onClick={() => openLecture(item)}>
+                                    <span className="lecture-item-head">
+                                        <b>{item.title}</b>
+                                        {status && <span className={'lecture-state' + (statusClass ? ' ' + statusClass : '')}>{status}</span>}
+                                    </span>
+                                    <small>{item.date}{item.lecturer ? ` · ${item.lecturer}` : ''}</small>
+                                </button>
+                            </li>
+                        )})}
+                    </ul>
+                </section>
 
-                                {detailTab === 'transcript' && (
-                                    <div className="tab-body">
-                                        {transcriptBusy && <p className="hint">正在读取文字稿…</p>}
-                                        {transcriptError && <div className="error-row"><p className="error" role="alert">{transcriptError}</p><button onClick={() => void loadTranscript(lecture.id)}>重试</button></div>}
-                                        {transcript && transcript.length === 0 && <p className="hint">平台未提供这一讲的文字稿</p>}
-                                        {transcript && transcript.length > 0 && (
-                                            <div className="transcript">
-                                                {transcriptVisible.map((segment, index) => (
-                                                    <p key={index}><span className="at">{clock(segment.start)}</span>{segment.text}</p>
-                                                ))}
-                                                {!showAllTranscript && transcript.length > 200 && (
-                                                    <button onClick={() => setShowAllTranscript(true)}>显示全部（共 {transcript.length} 段）</button>
-                                                )}
-                                            </div>
+                {!lecture && (
+                    <div className="detail-placeholder">
+                        <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9z" />
+                            <path d="M15 3v6h6" />
+                        </svg>
+                        <h3>未选择讲次</h3>
+                    </div>
+                )}
+                {lecture && (
+                    <section className="pane detail">
+                        {openError && <p className="error" role="alert">{openError}</p>}
+                        <div className="detail-tabs-row">
+                            <nav className="tabs" role="group" aria-label="讲次内容">
+                                <button className={detailTab === 'transcript' ? 'tab active' : 'tab'} aria-pressed={detailTab === 'transcript'} onClick={() => changeTab('transcript')}>文字稿</button>
+                                <button className={detailTab === 'ppt' ? 'tab active' : 'tab'} aria-pressed={detailTab === 'ppt'} onClick={() => changeTab('ppt')}>课件</button>
+                                <button className={detailTab === 'note' ? 'tab active' : 'tab'} aria-pressed={detailTab === 'note'} onClick={() => changeTab('note')}>笔记</button>
+                            </nav>
+                            <div className="tabs detail-actions">
+                                <button className="tab" onClick={() => void openOriginal()}>
+                                    iCourse
+                                    <svg className="detail-action-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path d="M14 4h6v6" />
+                                        <path d="M20 4l-9 9" />
+                                        <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+                                    </svg>
+                                </button>
+                                <button className="tab" onClick={() => setDiagnoseOpen(true)}>诊断</button>
+                                <button className="tab" onClick={() => {
+                                    setVideoDraft(normalizeVideoSettings(settingsRef.current.video))
+                                    setSettingsOpen(true)
+                                }}>高级设置</button>
+                            </div>
+                        </div>
+
+                        {detailTab === 'transcript' && (
+                            <div className="tab-body" aria-busy={transcriptBusy}>
+                                {transcriptBusy && <p className="status" role="status">正在读取文字稿…</p>}
+                                {transcriptError && <div className="error-row"><p className="error" role="alert">{transcriptError}</p><button onClick={() => void loadTranscript(lecture.id)}>重试</button></div>}
+                                {transcript && transcript.length === 0 && <p className="empty-state">平台未提供这一讲的文字稿</p>}
+                                {transcript && transcript.length > 0 && (
+                                    <div className="transcript">
+                                        {transcriptVisible.map((segment, index) => (
+                                            <p key={index}><span className="at">{clock(segment.start)}</span>{segment.text}</p>
+                                        ))}
+                                        {!showAllTranscript && transcript.length > 200 && (
+                                            <button onClick={() => setShowAllTranscript(true)}>显示全部（共 {transcript.length} 段）</button>
                                         )}
                                     </div>
                                 )}
+                            </div>
+                        )}
 
-                                {detailTab === 'ppt' && (
-                                    <div className="tab-body">
-                                        {pptBusy && <p className="hint">正在读取课件索引…</p>}
-                                        {pptError && <div className="error-row"><p className="error" role="alert">{pptError}</p><button onClick={() => void loadSlides()}>重试</button></div>}
-                                        {slides && slides.length === 0 && <p className="hint">平台未给出这一讲的课件</p>}
-                                        {slides && slides.length > 0 && (
-                                            <>
-                                                <div className="toolbar">
-                                                    <small>共 {slides.length} 页{slides.some(s => s.text || ocrText[s.imageUrl]) ? '（已有课件文字）' : '（索引不含文字；生成笔记时会先 OCR 课件截图）'}</small>
-                                                    <button onClick={() => void loadSlideImages()}>加载图片（前 {MAX_SLIDE_IMAGES} 张）</button>
-                                                </div>
-                                                {slideImageNote && <p className="hint">{slideImageNote}</p>}
-                                                <div className="slides">
-                                                    {slides.map(slide => (
-                                                        <figure key={slide.imageUrl} className="slide">
-                                                            {slideImages[slide.imageUrl]
-                                                                ? <img src={slideImages[slide.imageUrl]} alt={`第 ${slide.order} 页`} />
-                                                                : <div className="slide-placeholder">第 {slide.order} 页{slide.at ? ` · ${slide.at}` : ''}</div>}
-                                                            {(slide.text || ocrText[slide.imageUrl]) && <figcaption>{slide.text || ocrText[slide.imageUrl]}</figcaption>}
-                                                        </figure>
-                                                    ))}
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
-                                )}
-
-                                {detailTab === 'note' && (
-                                    <div className="tab-body">
+                        {detailTab === 'ppt' && (
+                            <div className="tab-body" aria-busy={pptBusy}>
+                                {pptBusy && <p className="status" role="status">正在读取课件索引…</p>}
+                                {pptError && <div className="error-row"><p className="error" role="alert">{pptError}</p><button onClick={() => void loadSlides()}>重试</button></div>}
+                                {slides && slides.length === 0 && <p className="empty-state">平台未给出这一讲的课件</p>}
+                                {slides && slides.length > 0 && (
+                                    <>
                                         <div className="toolbar">
-                                            <button className="primary" disabled={!!viewingTask} onClick={requestGenerate}>生成课堂笔记</button>
-                                            <label className="quick-toggle" title="快速要点模式：降低采样，只输出 ≤800 字的要点清单">
-                                                <input type="checkbox" checked={settings.quick === true} disabled={viewingRunning}
-                                                       onChange={event => {
-                                                           persist({quick: event.target.checked})
-                                                           if (course && lecture) void loadStoredNote(course.id, lecture.id)
-                                                       }}/>
-                                                <span>快速要点（≤800字）</span>
-                                            </label>
-                                            {viewingRunning && <button onClick={cancelCurrent}>取消生成</button>}
-                                            {viewingTask?.status === 'queued' && <button onClick={cancelQueued}>取消排队</button>}
-                                            <button disabled={!draft.trim() || viewingRunning} onClick={() => void saveCurrentNote()}>保存</button>
-                                            <button disabled={!draft.trim() || downloadBusy} onClick={() => void downloadNote()}>下载 Markdown</button>
-                                            <button disabled={!currentClassification} onClick={openSections}>板块</button>
-                                            <span className="view-toggle">
-                                                <button className={noteView === 'preview' ? 'tag active' : 'tag'} onClick={() => setNoteView('preview')}>预览</button>
-                                                <button className={noteView === 'edit' ? 'tag active' : 'tag'} onClick={() => setNoteView('edit')}>编辑</button>
-                                            </span>
+                                            <small>共 {slides.length} 页{slides.some(s => s.text || ocrText[s.imageUrl]) ? '（已有课件文字）' : '（索引不含文字；生成笔记时会先 OCR 课件截图）'}</small>
+                                            <button onClick={() => void loadSlideImages()}>加载图片（前 {MAX_SLIDE_IMAGES} 张）</button>
                                         </div>
-                                        {task && (
-                                            <div className="task-progress" role="status" aria-live="polite">
-                                                <div className="task-head">
-                                                    <span className="task-step">步骤 {task.index}/{task.total}</span>
-                                                    <span className="task-title">{task.title}</span>
-                                                    <span className="task-percent">{task.percent.toFixed(2)}%</span>
-                                                </div>
-                                                <div className="task-bar" aria-hidden="true">
-                                                    <div className="task-fill" key={task.index} style={{width: `${task.percent}%`}} />
-                                                </div>
-                                                <div className="task-meta">
-                                                    {task.detail && <span>{task.detail}</span>}
-                                                    <span>已用 {formatEta(elapsed * 1000) || '0 秒'}</span>
-                                                    {eta !== null && formatEta(eta) && <span>本步还需 {formatEta(eta)}</span>}
-                                                    {totalRemaining !== null && formatEta(totalRemaining) && <span><b>总共还需 {formatEta(totalRemaining)}</b></span>}
-                                                    {task.next && <span>下一步：{task.next}</span>}
-                                                </div>
-                                            </div>
-                                        )}
-                                        {outlines.length > 0 && (
-                                            <details className="outlines">
-                                                <summary>过程稿（{outlines.length} 段提纲，可展开查看）</summary>
-                                                {outlines.map((outline, index) => <pre key={index}>{outline}</pre>)}
-                                            </details>
-                                        )}
-                                        {generateError && <p className="error" role="alert">{generateError}</p>}
-                                        {noteMessage && <p className="hint">{noteMessage}</p>}
-                                        {note && <p className="hint">上次保存：{note.updatedAt}</p>}
-                                        {noteView === 'preview' ? (
-                                            <div className="markdown-preview">
-                                                {draft.trim()
-                                                    ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, {throwOnError: false, errorColor: 'var(--color-text-muted)'}]]}>{normalizeNoteMarkdown(draft)}</Markdown>
-                                                    : <p className="hint">还没有笔记。点击「生成课堂笔记」后，这里会实时显示排版好的 Markdown。</p>}
-                                            </div>
-                                        ) : (
-                                            <textarea className="note-editor" value={draft} spellCheck={false}
-                                                placeholder="点击「生成课堂笔记」：会先识别课件截图文字（OCR）并结合文字稿生成；生成后可在此编辑。"
-                                                onChange={event => {
-                                                    setDraft(event.target.value)
-                                                    setDirty(true)
-                                                    setNoteMessage('')
-                                                }} />
-                                        )}
+                                        {slideImageNote && <p className="status" role="status">{slideImageNote}</p>}
+                                        <div className="slides">
+                                            {slides.map(slide => (
+                                                <figure key={slide.imageUrl} className="slide">
+                                                    {slideImages[slide.imageUrl]
+                                                        ? <img src={slideImages[slide.imageUrl]} alt={`第 ${slide.order} 页`} />
+                                                        : <div className="slide-placeholder">第 {slide.order} 页{slide.at ? ` · ${slide.at}` : ''}</div>}
+                                                    {(slide.text || ocrText[slide.imageUrl]) && <figcaption>{slide.text || ocrText[slide.imageUrl]}</figcaption>}
+                                                </figure>
+                                            ))}
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        )}
+
+                        {detailTab === 'note' && (
+                            <div className="tab-body">
+                                <div className="toolbar">
+                                    <button className="primary" disabled={!!viewingTask} onClick={requestGenerate}>生成笔记</button>
+                                    <span className="tabs" role="group" aria-label="笔记长度">
+                                        <button className={settings.quick !== true ? 'tab active' : 'tab'} aria-pressed={settings.quick !== true} disabled={viewingRunning} onClick={() => {
+                                            persist({quick: false})
+                                            if (course && lecture) void loadStoredNote(course.id, lecture.id)
+                                        }}>完整</button>
+                                        <button className={settings.quick === true ? 'tab active' : 'tab'} aria-pressed={settings.quick === true} disabled={viewingRunning} onClick={() => {
+                                            persist({quick: true})
+                                            if (course && lecture) void loadStoredNote(course.id, lecture.id)
+                                        }}>摘要</button>
+                                    </span>
+                                    {viewingRunning && <button onClick={cancelCurrent}>取消生成</button>}
+                                    {viewingTask?.status === 'queued' && <button onClick={cancelQueued}>取消排队</button>}
+                                    <button disabled={!draft.trim() || viewingRunning} onClick={() => void saveCurrentNote()}>保存</button>
+                                    <button disabled={!draft.trim() || downloadBusy} onClick={() => void downloadNote()}>下载</button>
+                                    <button disabled={!currentClassification} onClick={openSections}>板块</button>
+                                    <span className="view-toggle" role="group" aria-label="笔记视图">
+                                        <button className={noteView === 'preview' ? 'tag active' : 'tag'} aria-pressed={noteView === 'preview'} onClick={() => setNoteView('preview')}>预览</button>
+                                        <button className={noteView === 'edit' ? 'tag active' : 'tag'} aria-pressed={noteView === 'edit'} onClick={() => setNoteView('edit')}>编辑</button>
+                                    </span>
+                                </div>
+                                {task && (
+                                    <div className="task-progress" role="status" aria-live="polite">
+                                        <div className="task-head">
+                                            <span className="task-step">步骤 {task.index}/{task.total}</span>
+                                            <span className="task-title">{task.title}</span>
+                                            <span className="task-percent">{task.percent.toFixed(2)}%</span>
+                                        </div>
+                                        <div className="task-bar" aria-hidden="true">
+                                            <div className="task-fill" key={task.index} style={{width: `${task.percent}%`}} />
+                                        </div>
+                                        <div className="task-meta">
+                                            {task.detail && <span>{task.detail}</span>}
+                                            <span>已用 {formatEta(elapsed * 1000) || '0 秒'}</span>
+                                            {eta !== null && formatEta(eta) && <span>本步还需 {formatEta(eta)}</span>}
+                                            {totalRemaining !== null && formatEta(totalRemaining) && <span><b>总共还需 {formatEta(totalRemaining)}</b></span>}
+                                            {task.next && <span>下一步：{task.next}</span>}
+                                        </div>
                                     </div>
                                 )}
-                            </>
+                                {outlines.length > 0 && (
+                                    <details className="outlines">
+                                        <summary>过程稿（{outlines.length} 段提纲，可展开查看）</summary>
+                                        {outlines.map((outline, index) => <pre key={index}>{outline}</pre>)}
+                                    </details>
+                                )}
+                                {generateError && <p className="error" role="alert">{generateError}</p>}
+                                {noteMessage && <p className="status" role="status">{noteMessage}</p>}
+                                {noteView === 'preview' ? (
+                                    <div className="markdown-preview">
+                                        {draft.trim()
+                                            ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, {throwOnError: false, errorColor: 'var(--color-text-muted)'}]]}>{normalizeNoteMarkdown(draft)}</Markdown>
+                                            : <p className="empty-state">还没有笔记。点击「生成笔记」后，这里会实时显示排版好的 Markdown。</p>}
+                                    </div>
+                                ) : (
+                                    <textarea className="note-editor" value={draft} spellCheck={false}
+                                        placeholder="点击「生成笔记」：会先识别课件截图文字（OCR）并结合文字稿生成；生成后可在此编辑。"
+                                        onChange={event => {
+                                            setDraft(event.target.value)
+                                            setDirty(true)
+                                            setNoteMessage('')
+                                        }} />
+                                )}
+                            </div>
                         )}
                     </section>
-                </div>
-            )}
+                )}
+            </div>
         </div>
     )
 }
@@ -1488,7 +1510,7 @@ function ProbePanel({client}: {client: PluginClient}) {
     }
     return (
         <div className="probe">
-            <p className="hint">在已连校园网、已登录 FduNav 账号时运行：确认插件沙箱能否访问 iCourse 接口（阶段 0 探针）。</p>
+            <p className="probe-intro">在已连校园网、已登录 FduNav 账号时运行：确认插件沙箱能否访问 iCourse 接口（阶段 0 探针）。</p>
             <button className="primary" disabled={busy} onClick={() => void run()}>{busy ? '检测中…' : '运行诊断'}</button>
             <ul className="probe-steps">
                 {steps.map((step, index) => (
