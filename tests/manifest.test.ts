@@ -13,7 +13,7 @@ describe('plugin.json against the host manifest parser', () => {
         expect(parsed.pages).toEqual([{id: 'icourse', title: 'iCourse 课堂笔记', entry: 'index.html', icon: 'square-pen'}])
         expect(parsed.permissions).toEqual(['llmGenerate'])
         expect(parsed.hostPermissions).toEqual(['https://icourse.fudan.edu.cn'])
-        expect(parsed.accessPermissions).toEqual(['net', 'fudan-uis', 'browser'])
+        expect(parsed.accessPermissions).toEqual(['net', 'fudan-uis', 'browser', 'file-save'])
         expect(parsed.widgets).toEqual([])
         expect(parsed.views).toEqual({})
     })

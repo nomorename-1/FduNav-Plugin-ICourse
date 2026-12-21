@@ -1,34 +1,32 @@
 import type {PluginClient} from '@fdunav/sdk'
 
-export type VideoMode = 'auto' | 'ocr' | 'vision'
-export type VisionScope = 'board' | 'full'
+export type BoardMode = 'auto' | 'force'
 
 export interface VideoSettings {
-    enabled: boolean
-    mode: VideoMode
-    scope: VisionScope
+    boardMode: BoardMode
     relevance: number
     intervalSec: number
     width: number
     maxFrames: number
 }
 
-export const VIDEO_DEFAULTS: VideoSettings = {enabled: false, mode: 'auto', scope: 'board', relevance: 0.15, intervalSec: 20, width: 1280, maxFrames: 60}
+export const VIDEO_DEFAULTS: VideoSettings = {boardMode: 'auto', relevance: 0.30, intervalSec: 20, width: 1280, maxFrames: 60}
 
 export function normalizeVideoSettings(value: unknown): VideoSettings {
-    const raw = (value && typeof value === 'object' ? value : {}) as Partial<VideoSettings> & {vision?: boolean}
+    const raw = (value && typeof value === 'object' ? value : {}) as Partial<VideoSettings> & {mode?: unknown}
+    const relevance = typeof raw.relevance === 'number' && Number.isFinite(raw.relevance) && raw.relevance >= 0 && raw.relevance <= 1
+        ? Math.round(raw.relevance * 100) / 100 : VIDEO_DEFAULTS.relevance
     const interval = Number(raw.intervalSec)
     const width = Number(raw.width)
     const maxFrames = Number(raw.maxFrames)
-    const mode: VideoMode = raw.mode === 'ocr' || raw.mode === 'vision' || raw.mode === 'auto'
-        ? raw.mode
-        : (typeof raw.vision === 'boolean' ? (raw.vision ? 'vision' : 'ocr') : VIDEO_DEFAULTS.mode)
+    const boardMode: BoardMode = raw.boardMode === 'force'
+        ? 'force'
+        : raw.boardMode === 'auto'
+            ? 'auto'
+            : raw.mode === 'vision' ? 'force' : 'auto'
     return {
-        enabled: raw.enabled === true,
-        mode,
-        scope: raw.scope === 'board' || raw.scope === 'full' ? raw.scope : VIDEO_DEFAULTS.scope,
-        relevance: typeof raw.relevance === 'number' && Number.isFinite(raw.relevance) && raw.relevance >= 0 && raw.relevance <= 1
-            ? Math.round(raw.relevance * 100) / 100 : VIDEO_DEFAULTS.relevance,
+        boardMode,
+        relevance: relevance === 0.15 ? 0.30 : relevance,
         intervalSec: Number.isFinite(interval) && interval >= 5 && interval <= 120 ? Math.round(interval) : VIDEO_DEFAULTS.intervalSec,
         width: width === 640 || width === 960 || width === 1280 ? width : VIDEO_DEFAULTS.width,
         maxFrames: Number.isFinite(maxFrames) && maxFrames >= 10 && maxFrames <= 400 ? Math.round(maxFrames) : VIDEO_DEFAULTS.maxFrames
@@ -45,6 +43,7 @@ export interface Settings {
     lastFinalMs?: number
     lastChunkCount?: number
     video?: VideoSettings
+    sections?: Record<string, string[]>
 }
 
 export interface StoredVideoOcr {

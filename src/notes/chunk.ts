@@ -3,7 +3,7 @@ import type {MaterialSegment} from './material'
 export const CHUNK_LIMIT = 12000
 
 export function formatSegment(segment: MaterialSegment): string {
-    return segment.at ? `[${segment.at}] ${segment.text}` : segment.text
+    return segment.text
 }
 
 export function chunkSegments(segments: MaterialSegment[], limit = CHUNK_LIMIT): string[] {

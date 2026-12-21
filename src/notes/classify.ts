@@ -59,6 +59,11 @@ export function classifyCourse(identity: CourseIdentity): CourseClassification {
         return {family: '通识', college, politics, basis: `课程名称「${title}」属通识/公共基础课`, confident: true}
     }
 
+    const scienceTitle = TITLE_RULES.find(item => item.family === '理')
+    if (title && scienceTitle?.pattern.test(title)) {
+        return {family: '理', college, politics, basis: `课程名称「${title}」`, confident: true}
+    }
+
     if (college) {
         const rule = COLLEGE_RULES.find(item => item.pattern.test(college))
         if (rule) return {family: rule.family, college, politics, basis: `开课院系「${college}」`, confident: true}

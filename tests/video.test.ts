@@ -4,7 +4,7 @@ import {normalizeVideoSettings, VIDEO_DEFAULTS} from '../src/store'
 import {combineMaterial} from '../src/notes/material'
 import {buildVisionMessages, parseBoardRegion} from '../src/notes/vision'
 import {isReadableText, readableRatio, usefulCharCount} from '../src/notes/readability'
-import {aggregateRelevance, relevanceScore, relevanceTerms} from '../src/notes/relevance'
+import {aggregateRelevance, RELEVANCE_BAND, RELEVANCE_THRESHOLD, relevanceScore, relevanceTerms} from '../src/notes/relevance'
 
 describe('sampleTimes', () => {
     it('samples from half a step and caps at maxFrames', () => {
@@ -21,21 +21,37 @@ describe('sampleTimes', () => {
 describe('normalizeVideoSettings', () => {
     it('keeps valid values and falls back to defaults for invalid ones', () => {
         expect(normalizeVideoSettings(undefined)).toEqual(VIDEO_DEFAULTS)
-        expect(normalizeVideoSettings({enabled: true, mode: 'vision', scope: 'full', intervalSec: 30, width: 960, maxFrames: 50}))
-            .toEqual({enabled: true, mode: 'vision', scope: 'full', relevance: 0.15, intervalSec: 30, width: 960, maxFrames: 50})
+        expect(normalizeVideoSettings({boardMode: 'force', intervalSec: 30, width: 960, maxFrames: 50}))
+            .toEqual({boardMode: 'force', relevance: 0.30, intervalSec: 30, width: 960, maxFrames: 50})
         expect(normalizeVideoSettings({relevance: 0.05}).relevance).toBe(0.05)
-        expect(normalizeVideoSettings({relevance: 2}).relevance).toBe(0.15)
-        expect(normalizeVideoSettings({enabled: 'yes', mode: 'bogus', scope: 'x', intervalSec: 1, width: 111, maxFrames: 9999}))
+        expect(normalizeVideoSettings({relevance: 2}).relevance).toBe(0.30)
+        expect(normalizeVideoSettings({boardMode: 'bogus', intervalSec: 1, width: 111, maxFrames: 9999}))
             .toEqual(VIDEO_DEFAULTS)
     })
 
-    it('defaults to auto + board crop + 60 frames and migrates the legacy vision flag', () => {
-        expect(VIDEO_DEFAULTS.mode).toBe('auto')
-        expect(VIDEO_DEFAULTS.scope).toBe('board')
+    it('ignores the legacy enabled flag so video capture stays on', () => {
+        expect(normalizeVideoSettings({enabled: false})).toEqual(VIDEO_DEFAULTS)
+        expect('enabled' in normalizeVideoSettings({enabled: false})).toBe(false)
+    })
+
+    it('defaults relevance to 0.30 and migrates the legacy 0.15 default', () => {
+        expect(VIDEO_DEFAULTS.relevance).toBe(0.30)
+        expect(normalizeVideoSettings(undefined).relevance).toBe(0.30)
+        expect(normalizeVideoSettings({relevance: 0.15}).relevance).toBe(0.30)
+        expect(normalizeVideoSettings({relevance: 0.5}).relevance).toBe(0.5)
+        expect(normalizeVideoSettings({relevance: -1}).relevance).toBe(0.30)
+    })
+
+    it('defaults to auto board mode + 60 frames and migrates legacy mode without keeping mode or scope', () => {
+        expect(VIDEO_DEFAULTS.boardMode).toBe('auto')
         expect(VIDEO_DEFAULTS.maxFrames).toBe(60)
-        expect(normalizeVideoSettings({vision: true}).mode).toBe('vision')
-        expect(normalizeVideoSettings({vision: false}).mode).toBe('ocr')
-        expect(normalizeVideoSettings({}).mode).toBe('auto')
+        expect(normalizeVideoSettings({}).boardMode).toBe('auto')
+        expect(normalizeVideoSettings({mode: 'vision'}).boardMode).toBe('force')
+        expect(normalizeVideoSettings({mode: 'ocr'}).boardMode).toBe('auto')
+        expect(normalizeVideoSettings({mode: 'auto', scope: 'full'}).boardMode).toBe('auto')
+        const migrated = normalizeVideoSettings({mode: 'vision', scope: 'full'})
+        expect('mode' in migrated).toBe(false)
+        expect('scope' in migrated).toBe(false)
     })
 })
 
@@ -53,9 +69,9 @@ describe('readability', () => {
 
 describe('video frame material', () => {
     it('uses the 视频帧 label as the slide prefix', () => {
-        const slides = [{order: 1, seconds: 90, at: '01:30', imageUrl: 'video:90', text: '注意力机制', label: '视频帧 01:30'}]
+        const slides = [{order: 1, seconds: 90, at: '01:30', imageUrl: 'video:90', text: '注意力机制', label: '视频帧'}]
         const material = combineMaterial(slides, {}, [])
-        expect(material?.segments[0].text).toBe('【视频帧 01:30】注意力机制')
+        expect(material?.segments[0].text).toBe('【视频帧】注意力机制')
     })
 })
 describe('vision messages', () => {
@@ -77,6 +93,18 @@ describe('relevance', () => {
         expect(terms.has('思想')).toBe(true)
         expect(terms.has('hello')).toBe(true)
         expect(terms.has('123')).toBe(false)
+    })
+
+    it('filters stop chars, stop bigrams and english stop words', () => {
+        const terms = relevanceTerms('我们的方法 hello the and world 123')
+        expect(terms.has('我们')).toBe(false)
+        expect(terms.has('方法')).toBe(false)
+        expect(terms.has('the')).toBe(false)
+        expect(terms.has('and')).toBe(false)
+        expect(terms.has('hello')).toBe(true)
+        expect(terms.has('world')).toBe(true)
+        expect(RELEVANCE_THRESHOLD).toBe(0.30)
+        expect(RELEVANCE_BAND).toBe(0.05)
     })
 
     it('scores shared terms against the transcript', () => {

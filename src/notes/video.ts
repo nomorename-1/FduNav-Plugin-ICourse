@@ -13,8 +13,6 @@ export interface CaptureOptions {
     signal?: AbortSignal
 }
 
-export const BOARD_CROP_RATIO = 0.7
-
 export interface BoardRegion {
     x: number
     y: number
@@ -22,7 +20,7 @@ export interface BoardRegion {
     height: number
 }
 
-export async function cropBoardFrame(dataUrl: string, region?: BoardRegion | null): Promise<string> {
+export async function cropBoardFrame(dataUrl: string, region: BoardRegion): Promise<string> {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
         const img = new Image()
         img.onload = () => resolve(img)
@@ -31,21 +29,15 @@ export async function cropBoardFrame(dataUrl: string, region?: BoardRegion | nul
     })
     const naturalWidth = image.naturalWidth
     const naturalHeight = image.naturalHeight
-    let sx = 0
-    let sy = 0
-    let sw = naturalWidth
-    let sh = Math.max(1, Math.round(naturalHeight * BOARD_CROP_RATIO))
-    if (region) {
-        const pad = 0.02
-        const left = Math.max(0, region.x - pad)
-        const top = Math.max(0, region.y - pad)
-        const right = Math.min(1, region.x + region.width + pad)
-        const bottom = Math.min(1, region.y + region.height + pad)
-        sx = Math.round(left * naturalWidth)
-        sy = Math.round(top * naturalHeight)
-        sw = Math.max(1, Math.round((right - left) * naturalWidth))
-        sh = Math.max(1, Math.round((bottom - top) * naturalHeight))
-    }
+    const pad = 0.02
+    const left = Math.max(0, region.x - pad)
+    const top = Math.max(0, region.y - pad)
+    const right = Math.min(1, region.x + region.width + pad)
+    const bottom = Math.min(1, region.y + region.height + pad)
+    const sx = Math.round(left * naturalWidth)
+    const sy = Math.round(top * naturalHeight)
+    const sw = Math.max(1, Math.round((right - left) * naturalWidth))
+    const sh = Math.max(1, Math.round((bottom - top) * naturalHeight))
     const canvas = document.createElement('canvas')
     canvas.width = sw
     canvas.height = sh

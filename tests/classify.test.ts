@@ -16,6 +16,11 @@ describe('classifyCourse', () => {
         expect(classifyCourse({college: '数学科学学院'}).family).toBe('理')
         expect(classifyCourse({college: '基础医学院'}).family).toBe('医')
         expect(classifyCourse({college: '公共卫生学院'}).family).toBe('医')
+        expect(classifyCourse({title: '微积分AⅠ', college: '305 计算与智能创新学院'})).toMatchObject({family: '理', basis: '课程名称「微积分AⅠ」', confident: true})
+        expect(classifyCourse({title: '线性代数A', college: '305 计算与智能创新学院'}).family).toBe('理')
+        expect(classifyCourse({title: '程序设计', college: '305 计算与智能创新学院'}).family).toBe('工')
+        expect(classifyCourse({title: '数学分析', college: '数学科学学院'}).family).toBe('理')
+        expect(classifyCourse({title: '高级英语', college: '大学英语教学部'}).family).toBe('文')
     })
 
     it('falls back to course code, then title, then 通用', () => {
@@ -42,7 +47,7 @@ describe('通识 / 公共基础课 override', () => {
     it('does not touch 专业课 / 思政课', () => {
         expect(classifyCourse({title: '高级英语', college: '大学英语教学部'}).family).toBe('文')
         expect(classifyCourse({title: '形势与政策', college: '马克思主义学院'})).toMatchObject({family: '文', politics: true})
-        expect(classifyCourse({title: '微积分AⅠ', college: '305 计算与智能创新学院'}).family).toBe('工')
+        expect(classifyCourse({title: '微积分AⅠ', college: '305 计算与智能创新学院'}).family).toBe('理')
         expect(classifyCourse({title: '程序设计', college: '305 计算与智能创新学院'}).family).toBe('工')
     })
 
@@ -73,8 +78,11 @@ describe('note strategy follows the classification', () => {
 
     it('keeps 理科 / 工科 / 医科 / 通用 sections distinct', () => {
         const li = reduceMessages('讲次', '提纲', 'zh', cls('理', '数学科学学院')).map(item => item.content).join('\n')
-        expect(li).toContain('定理与公式（含推导过程）')
+        expect(li).toContain('术语与定义')
+        expect(li).toContain('定理·规律与证明（含推导）')
         expect(li).toContain('例题与解题步骤')
+        expect(li).toContain('易错点与考点')
+        expect(li).not.toContain('定理与公式（含推导过程）')
         const gong = reduceMessages('讲次', '提纲', 'zh', cls('工', '计算与智能创新学院')).map(item => item.content).join('\n')
         expect(gong).toContain('方法·流程·设计步骤')
         expect(gong).toContain('工程应用与实例')

@@ -1,7 +1,7 @@
 import type {PluginLlmMessage} from '@fdunav/sdk'
 import {chunkSegments} from './chunk'
 import type {MaterialSegment} from './material'
-import {detectNoteLanguage, mapMessages, mergeMessages, quickCompressMessages, reduceMessages} from './prompts'
+import {detectNoteLanguage, enrichMessages, mapMessages, mergeMessages, quickCompressMessages, reduceMessages} from './prompts'
 import {QUICK_TEXT_LIMIT, QUICK_TEXT_LIMIT_EN, readableLength} from './quick'
 import type {CourseClassification} from './classify'
 
@@ -10,7 +10,7 @@ export interface LlmLike {
     cancel(requestId: string): Promise<boolean>
 }
 
-export type NotePhase = 'map' | 'merge' | 'final'
+export type NotePhase = 'map' | 'merge' | 'final' | 'enrich'
 
 export interface GenerateCallbacks {
     onProgress?(info: {phase: NotePhase; index: number; count: number}): void
@@ -21,6 +21,7 @@ export interface GenerateCallbacks {
 
 export const REDUCE_INPUT_LIMIT = 20000
 export const MAP_CONCURRENCY = 2
+export const ENRICH_NOTE_LIMIT = 20000
 
 let counter = 0
 
@@ -76,11 +77,12 @@ async function callStream(
 
 export async function generateNotes(
     title: string, segments: MaterialSegment[], llm: LlmLike, callbacks: GenerateCallbacks = {},
-    classification?: CourseClassification, quick = false
+    classification?: CourseClassification, quick = false, sections?: Record<string, string[]>
 ): Promise<string> {
     const chunks = chunkSegments(segments)
     if (!chunks.length) throw new Error('没有可用于生成笔记的素材')
     const lang = detectNoteLanguage(segments)
+    const chosen = lang === 'en' ? sections?.en : sections?.[classification?.family ?? '通用']
 
     const outlines: string[] = new Array(chunks.length).fill('')
     let nextChunk = 0
@@ -113,10 +115,21 @@ export async function generateNotes(
     }
 
     callbacks.onProgress?.({phase: 'final', index: 1, count: 1})
-    let markdown = await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang, classification, quick), callbacks)
+    let markdown = await callStream(llm, reduceMessages(title, parts.join('\n\n'), lang, classification, quick, chosen), callbacks)
     if (quick && readableLength(markdown) > (lang === 'en' ? QUICK_TEXT_LIMIT_EN : QUICK_TEXT_LIMIT)) {
         const compressed = await callStream(llm, quickCompressMessages(title, markdown, lang), callbacks)
         if (compressed.trim()) markdown = compressed.trim()
+    }
+    if (!quick && markdown.length <= ENRICH_NOTE_LIMIT) {
+        callbacks.signal?.throwIfAborted()
+        callbacks.onProgress?.({phase: 'enrich', index: 1, count: 1})
+        try {
+            const enriched = await callStream(llm, enrichMessages(title, markdown, lang, classification), callbacks)
+            callbacks.signal?.throwIfAborted()
+            if (enriched) markdown = enriched
+        } catch (error) {
+            if (callbacks.signal?.aborted) throw error
+        }
     }
     return markdown
 }

@@ -4,13 +4,18 @@ import {createIcourseApi, explainError, findTerms, ICOURSE_ORIGIN, livingroomUrl
 import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, SubInfo, TranscriptSegment} from './api/types'
 import {runProbe, type ProbeStep} from './api/probe'
 import {generateNotes, type NotePhase} from './notes/generate'
-import {classifyCourse} from './notes/classify'
-import {readableRatio, usefulCharCount} from './notes/readability'
-import {aggregateRelevance, RELEVANCE_THRESHOLD} from './notes/relevance'
+import {classifyCourse, type CourseFamily} from './notes/classify'
+import {EN_SECTIONS, noteSections} from './notes/prompts'
+import {readableRatio} from './notes/readability'
+import {aggregateRelevance, RELEVANCE_BAND, RELEVANCE_THRESHOLD} from './notes/relevance'
+import {repairTranscriptIfAbnormal} from './notes/transcript'
+import {checkCoursewareSignals} from './notes/courseware'
+import {needsBoardRecognition} from './notes/board'
 import {clock, combineMaterial} from './notes/material'
 import {ocrSlides} from './notes/ocr'
-import {captureKeyframes, cropBoardFrame, type BoardRegion} from './notes/video'
+import {captureKeyframes, cropBoardFrame} from './notes/video'
 import {detectBoardRegion, readFrameWithVision} from './notes/vision'
+import {normalizeNoteMarkdown} from './notes/markdown'
 import {QUICK_MAX_FRAMES, QUICK_MAX_OCR_SLIDES} from './notes/quick'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -69,6 +74,24 @@ interface TaskState {
 const MAX_SLIDE_IMAGES = 60
 const MAX_OCR_SLIDES = 200
 
+let saveCounter = 0
+
+function nextSaveRequestId(): string {
+    return `icn-save-${Date.now().toString(36)}-${(++saveCounter).toString(36)}`
+}
+
+export function markdownFileName(title: string): string {
+    let name = title
+        .replace(/[<>:"\\/|?*\p{Cc}\p{Cf}]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/^[. ]+/, '')
+        .replace(/[. ]+$/, '')
+    name = Array.from(name).slice(0, 80).join('').replace(/[. ]+$/, '')
+    if (!name) name = '课堂笔记'
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = `_${name}`
+    return `${name}.md`
+}
+
 function sampleSlides(slides: PptSlide[], limit: number): PptSlide[] {
     if (slides.length <= limit) return slides
     const step = slides.length / limit
@@ -124,6 +147,9 @@ export default function App({client}: {client: PluginClient}) {
     const [generateError, setGenerateError] = useState('')
     const [openError, setOpenError] = useState('')
     const [settingsOpen, setSettingsOpen] = useState(false)
+    const [sectionsOpen, setSectionsOpen] = useState(false)
+    const [sectionDraft, setSectionDraft] = useState<{zh: string[]; en: string[]}>({zh: [], en: []})
+    const [downloadBusy, setDownloadBusy] = useState(false)
     const [videoDraft, setVideoDraft] = useState<VideoSettings>(VIDEO_DEFAULTS)
     const abortRef = useRef<AbortController | null>(null)
     const partialRef = useRef('')
@@ -465,13 +491,14 @@ export default function App({client}: {client: PluginClient}) {
             else reportTaskSilent(100)
         }
         if (!gCourse || !gLecture) return
+        const courseTitle = gDetail?.title ?? gCourse.title
         uiSetGenerating(true)
         uiSetGenerateError('')
         uiSetNoteMessage('')
         uiSetOutlines([])
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
         const quick = settingsRef.current.quick === true
-        const videoCapable = videoSettings.enabled && typeof client.media?.open === 'function'
+        const videoCapable = typeof client.media?.open === 'function'
         queueRef.current = [
             {key: 'prepare', title: '读取素材', weight: 1},
             ...(videoCapable ? [{key: 'capture', title: '取关键帧', weight: 8}] : []),
@@ -517,12 +544,23 @@ export default function App({client}: {client: PluginClient}) {
             let material: ReturnType<typeof combineMaterial> = null
             let slideOcrRejected = false
             const transcriptText = transcriptList.map(segment => segment.text).join(' ')
-            const slideOcrAcceptable = (texts: string[]): boolean => {
-                if (!texts.length) return false
-                const threshold = settingsRef.current.video?.relevance ?? RELEVANCE_THRESHOLD
-                return readableRatio(texts) >= 0.5 && aggregateRelevance(texts, transcriptText) >= threshold
+            const transcriptSegments: TranscriptSegment[] = transcriptList
+            const classification = classifyCourse({
+                title: courseTitle,
+                college: gDetail?.department ?? gCourse.department,
+                code: gDetail?.code
+            })
+            let transcriptRepaired = false
+            let transcriptRepairFailed = false
+            const usableTranscript = async (visualTexts: string[]): Promise<TranscriptSegment[]> => {
+                if (!transcriptSegments.length) return transcriptSegments
+                uiReportTask(0, '检查文字稿转写质量…')
+                const visual = visualTexts.filter(text => text.trim())
+                const result = await repairTranscriptIfAbnormal(client.llm, transcriptSegments, visual, gLecture.title, classification, controller.signal)
+                if (result.repaired) transcriptRepaired = true
+                if (result.failed) transcriptRepairFailed = true
+                return result.segments
             }
-
             const judgeRelevance = async (texts: string[]): Promise<boolean> => {
                 const ocrSample = texts.filter(Boolean).slice(0, 6).map(text => text.slice(0, 600)).join('\n---\n')
                 const requestId = `icr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -531,7 +569,7 @@ export default function App({client}: {client: PluginClient}) {
                         requestId,
                         messages: [
                             {role: 'system', content: '你是教学资料审核助手，只回答「是」或「否」。'},
-                            {role: 'user', content: `下面是一段课堂文字稿节选：\n${transcriptText.slice(0, 2000)}\n\n下面是从课堂课件截图 OCR 出来的文字节选：\n${ocrSample}\n\n这些课件文字与这堂课的内容是否相关（同一主题/同一门课）？只回答「是」或「否」。`}
+                            {role: 'user', content: `课程名称：${courseTitle}\n\n下面是一段课堂文字稿节选：\n${transcriptText.slice(0, 2000)}\n\n下面是从课堂课件截图 OCR 出来的文字节选：\n${ocrSample}\n\n这些 OCR 文字是否是该课程的课件或板书内容（同一门课、同一主题）？如果是浏览器网页、教学平台说明、评教/通知/签到/其他课程内容等，请回答「否」。只回答「是」或「否」。`}
                         ]
                     })
                     return (answer ?? '').trim().startsWith('是')
@@ -539,13 +577,14 @@ export default function App({client}: {client: PluginClient}) {
                     return false
                 }
             }
-            const slideOcrAcceptableDeep = async (texts: string[]): Promise<boolean> => {
+            const slideOcrAcceptableDeep = async (texts: string[], full: boolean): Promise<boolean> => {
                 if (!texts.length) return false
                 if (readableRatio(texts) < 0.5) return false
+                if (!checkCoursewareSignals({texts, title: courseTitle, full}).pass) return false
                 const threshold = settingsRef.current.video?.relevance ?? RELEVANCE_THRESHOLD
                 const relevance = aggregateRelevance(texts, transcriptText)
-                if (relevance >= threshold + 0.05) return true
-                if (relevance < threshold - 0.05) return false
+                if (relevance >= threshold + RELEVANCE_BAND) return true
+                if (relevance < threshold - RELEVANCE_BAND) return false
                 return await judgeRelevance(texts)
             }
             const runSlideVision = async (list: PptSlide[]): Promise<PptSlide[]> => {
@@ -655,11 +694,11 @@ export default function App({client}: {client: PluginClient}) {
                         uiSetEta(total * (settingsRef.current.lastOcrMsPerSlide ?? 3500))
                         const earlySample = 10
                         let processed = 0
-                        if (pending.length > earlySample && videoCapable && videoSettings.mode === 'auto') {
+                        if (pending.length > earlySample) {
                             await runBatch(pending.slice(0, earlySample), 0)
                             processed = earlySample
                             const sampleTexts = chosen.slice(0, Math.min(chosen.length, offset + earlySample)).map(slide => localOcr[slide.imageUrl] ?? '')
-                            if (!slideOcrAcceptable(sampleTexts)) slideOcrRejected = true
+                            if (!(await slideOcrAcceptableDeep(sampleTexts, false))) slideOcrRejected = true
                         }
                         if (!slideOcrRejected) {
                             await runBatch(pending.slice(processed), processed)
@@ -682,16 +721,46 @@ export default function App({client}: {client: PluginClient}) {
                 slideOcrCache = ocrTexts
                 return ocrTexts
             }
-            let autoSkipVideo = false
-            if (videoCapable && videoSettings.mode === 'auto' && slideList.length > 0) {
+            let pptNote = ''
+            let pptSlides: PptSlide[] = []
+            if (slideList.length > 0) {
                 uiEnterTask('recognize')
-                const previewOcr = await prepareSlideOcr()
-                autoSkipVideo = !slideOcrRejected && await slideOcrAcceptableDeep(slideList.map(slide => previewOcr[slide.imageUrl] ?? slide.text ?? ''))
+                const ocrTexts = await prepareSlideOcr()
+                const selected = quick ? sampleSlides(slideList, QUICK_MAX_OCR_SLIDES) : slideList
+                const ocrPptSlides = selected.map(slide => ({...slide, text: ocrTexts[slide.imageUrl] ?? slide.text ?? ''}))
+                const slideTexts = slideList.map(slide => ocrTexts[slide.imageUrl] ?? slide.text ?? '')
+                const pptOcrOk = !slideOcrRejected && await slideOcrAcceptableDeep(slideTexts, true)
+                if (pptOcrOk) {
+                    pptSlides = ocrPptSlides
+                } else {
+                    const visionList = sampleSlides(slideList, quick ? 20 : 60)
+                    try {
+                        const visionSlides = await runSlideVision(visionList)
+                        if (visionSlides.some(slide => (slide.text ?? '').trim())) {
+                            pptSlides = visionSlides
+                            pptNote = '课件截图 OCR 效果差，已改用视觉模型识别截图'
+                        } else {
+                            pptSlides = ocrPptSlides
+                            pptNote = '课件截图视觉识别没有文字，已保留课件 OCR 文本'
+                        }
+                    } catch (error) {
+                        if (controller.signal.aborted) throw error
+                        pptSlides = ocrPptSlides
+                        pptNote = `课件截图视觉识别失败，已回退课件 OCR 文本：${explainError(error)}`
+                    }
+                }
             }
+            const needBoard = videoCapable && needsBoardRecognition({
+                boardMode: videoSettings.boardMode,
+                slideCount: slideList.length,
+                pptTexts: pptSlides.map(slide => slide.text ?? ''),
+                transcriptText,
+                threshold: videoSettings.relevance
+            })
             if (!videoCapable) uiEnterTask('recognize')
             let videoSlides: PptSlide[] | null = null
             let videoNote = ''
-            if (videoCapable && !autoSkipVideo) {
+            if (needBoard) {
                 uiEnterTask('capture')
                 try {
                     let info = uiAllow() ? subInfo : null
@@ -701,14 +770,14 @@ export default function App({client}: {client: PluginClient}) {
                     }
                     const videoUrl = info.videoUrl
                     if (!videoUrl) throw new Error('该讲次没有可用的视频地址')
-                    const videoMode = `${videoSettings.mode}:${videoSettings.scope}`
+                    const videoMode = 'vision'
                     const cached = await loadVideoOcr(client, gCourse.id, gLecture.id, videoUrl, videoMode)
                     if (cached && Object.keys(cached).length > 0) {
                         videoSlides = Object.entries(cached).map(([key, text], index) => {
                             const seconds = Number(key)
                             return {
                                 order: index + 1, seconds, at: clock(seconds), imageUrl: 'video:' + key,
-                                text, label: `视频帧 ${clock(seconds)}`
+                                text, label: '视频帧'
                             }
                         })
                         videoNote = ''
@@ -733,106 +802,42 @@ export default function App({client}: {client: PluginClient}) {
                         if (!frames.length) throw new Error('没有取到关键帧')
                         const pseudo: PptSlide[] = frames.map((frame, index) => ({
                             order: index + 1, seconds: frame.seconds, at: clock(frame.seconds), imageUrl: frame.dataUrl,
-                            label: `视频帧 ${clock(frame.seconds)}`
+                            label: '视频帧'
                         }))
                         await uiSettleTask()
                         uiEnterTask('recognize')
                         const texts: Record<string, string> = {}
-                        const sendVision = async (list: PptSlide[], prefix: string, base: number, span: number) => {
-                            const visionStart = Date.now()
-                            let boardRegion: BoardRegion | null = null
-                            if (videoSettings.scope === 'board') {
-                                if (mounted.current) uiReportTask(base, '框选黑板范围…')
-                                boardRegion = await detectBoardRegion(client, list[0].imageUrl, controller.signal).catch(() => null)
-                            }
-                            let finished = 0
-                            const workerCount = Math.min(4, Math.max(1, list.length))
-                            const perWorker = Math.ceil(list.length / workerCount)
-                            const worker = async (workerIndex: number) => {
-                                const start = workerIndex * perWorker
-                                const end = Math.min(list.length, start + perWorker)
-                                for (let index = start; index < end; index++) {
-                                    controller.signal.throwIfAborted()
-                                    const slide = list[index]
-                                    const seconds = slide.seconds ?? 0
-                                    const previous = index > start ? texts[String(list[index - 1].seconds ?? 0)] : ''
-                                    const context = previous
-                                        ? `第 ${index + 1}/${list.length} 帧（时间 ${clock(seconds)}）。上一帧的转写（参考，不要重复）：\n${previous.slice(0, 1500)}\n请只写这一帧相对上一帧新增或变化的文字与公式（LaTeX）；没有变化就输出「无」。`
-                                        : `第 ${index + 1}/${list.length} 帧（时间 ${clock(seconds)}）。请转写画面中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
-                                    const input = videoSettings.scope === 'board' ? await cropBoardFrame(slide.imageUrl, boardRegion) : slide.imageUrl
-                                    const text = await readFrameWithVision(client, input, context, controller.signal)
-                                    texts[String(seconds)] = text
-                                    finished++
-                                    if (mounted.current) {
-                                        mark()
-                                        const per = (Date.now() - visionStart) / Math.max(1, finished)
-                                        uiSetEta(estimateRemaining(per, finished, list.length))
-                                        uiReportTask(base + finished / Math.max(1, list.length) * span, `${prefix} ${finished}/${list.length} 帧`)
-                                    }
-                                }
-                            }
-                            await Promise.all(Array.from({length: workerCount}, (_, i) => worker(i)))
-                        }
-                        if (videoSettings.mode === 'vision') {
-                            await sendVision(pseudo, '视觉模型', 0, 100)
-                        } else if (videoSettings.mode === 'ocr') {
-                            const ocrStart = Date.now()
-                            await ocrSlides(pseudo, {
-                                signal: controller.signal,
-                                loadImage: async slide => slide.imageUrl,
-                                onProgress: info3 => {
-                                    if (!mounted.current) return
+                        const visionStart = Date.now()
+                        let finished = 0
+                        if (mounted.current) uiReportTask(0, '框选黑板范围…')
+                        const boardRegion = await detectBoardRegion(client, pseudo[0].imageUrl, controller.signal).catch(() => null)
+                        const workerCount = Math.min(4, Math.max(1, pseudo.length))
+                        const perWorker = Math.ceil(pseudo.length / workerCount)
+                        const worker = async (workerIndex: number) => {
+                            const start = workerIndex * perWorker
+                            const end = Math.min(pseudo.length, start + perWorker)
+                            for (let index = start; index < end; index++) {
+                                controller.signal.throwIfAborted()
+                                const slide = pseudo[index]
+                                const seconds = slide.seconds ?? 0
+                                const previous = index > start ? texts[String(pseudo[index - 1].seconds ?? 0)] : ''
+                                const context = previous
+                                    ? `第 ${index + 1}/${pseudo.length} 帧（时间 ${clock(seconds)}）。上一帧的转写（参考，不要重复）：\n${previous.slice(0, 1500)}\n请只写这一帧相对上一帧新增或变化的文字与公式（LaTeX）；没有变化就输出「无」。`
+                                    : `第 ${index + 1}/${pseudo.length} 帧（时间 ${clock(seconds)}）。请转写画面中的文字与公式（LaTeX）；看不清标疑似，没有文字就输出「无」。`
+                                const input = boardRegion ? await cropBoardFrame(slide.imageUrl, boardRegion) : slide.imageUrl
+                                const text = await readFrameWithVision(client, input, context, controller.signal)
+                                texts[String(seconds)] = text
+                                finished++
+                                if (mounted.current) {
                                     mark()
-                                    const done = info3.done ? info3.index : Math.max(0, info3.index - 1)
-                                    if (done > 0) uiSetEta(estimateRemaining((Date.now() - ocrStart) / done, done, info3.count))
-                                    uiReportTask(done / Math.max(1, pseudo.length) * 100, `OCR · ${Math.min(pseudo.length, info3.index)}/${pseudo.length} 帧`)
-                                },
-                                onSlideText: (slide, text) => {
-                                    texts[String(slide.seconds ?? 0)] = text
+                                    const per = (Date.now() - visionStart) / Math.max(1, finished)
+                                    uiSetEta(estimateRemaining(per, finished, pseudo.length))
+                                    uiReportTask(finished / Math.max(1, pseudo.length) * 100, `视觉模型 ${finished}/${pseudo.length} 帧`)
                                 }
-                            })
-                        } else {
-                            const ocrStart = Date.now()
-                            const confidences: Record<string, number> = {}
-                            let scanned = 0
-                            const runFrameOcr = async (batch: PptSlide[]) => {
-                                await ocrSlides(batch, {
-                                    signal: controller.signal,
-                                    loadImage: async slide => slide.imageUrl,
-                                    onProgress: info3 => {
-                                        if (!mounted.current) return
-                                        mark()
-                                        const fresh = scanned + (info3.done ? info3.index : Math.max(0, info3.index - 1))
-                                        if (fresh > 0) uiSetEta(estimateRemaining((Date.now() - ocrStart) / fresh, fresh, pseudo.length))
-                                        uiReportTask(fresh / Math.max(1, pseudo.length) * 50, `OCR 预筛 · ${Math.min(pseudo.length, fresh)}/${pseudo.length} 帧`)
-                                    },
-                                    onSlideText: (slide, text, confidence) => {
-                                        const key = String(slide.seconds ?? 0)
-                                        texts[key] = text
-                                        if (typeof confidence === 'number') confidences[key] = confidence
-                                    }
-                                })
-                                scanned += batch.length
-                            }
-                            const isWeakFrame = (slide: PptSlide) => {
-                                const key = String(slide.seconds ?? 0)
-                                const text = texts[key] ?? ''
-                                const confidence = confidences[key] ?? 0
-                                return usefulCharCount(text) < 8 || confidence < 60
-                            }
-                            const probe = Math.min(5, pseudo.length)
-                            await runFrameOcr(pseudo.slice(0, probe))
-                            const probeGood = pseudo.slice(0, probe).filter(slide => !isWeakFrame(slide)).length
-                            if (probeGood > 0 && probe < pseudo.length) {
-                                await runFrameOcr(pseudo.slice(probe))
-                            } else if (probeGood === 0 && probe < pseudo.length && mounted.current) {
-                                uiReportTask(50, `OCR 试判 ${probe} 帧全差，跳过预筛 → 直接视觉`)
-                            }
-                            const weak = pseudo.filter(isWeakFrame)
-                            if (weak.length > 0) {
-                                await sendVision(weak, `OCR 差帧视觉（OCR 好帧 ${pseudo.length - weak.length}）`, 50, 50)
                             }
                         }
+                        await Promise.all(Array.from({length: workerCount}, (_, i) => worker(i)))
+
                         await saveVideoOcr(client, gCourse.id, gLecture.id, videoUrl, videoMode, texts)
                         videoSlides = pseudo.map(slide => ({...slide, text: texts[String(slide.seconds ?? 0)] ?? ''}))
                         await uiSettleTask()
@@ -844,21 +849,10 @@ export default function App({client}: {client: PluginClient}) {
                     uiEnterTask('recognize')
                 }
             }
-            if (videoSlides) {
-                material = combineMaterial(videoSlides, {}, transcriptList)
-            } else {
-                const ocrTexts = slideOcrCache ?? await prepareSlideOcr()
-                const selected = quick ? sampleSlides(slideList, QUICK_MAX_OCR_SLIDES) : slideList
-                const acceptable = slideOcrAcceptable(selected.map(slide => ocrTexts[slide.imageUrl] ?? slide.text ?? ''))
-                if (videoSettings.enabled && videoSettings.mode === 'auto' && slideList.length > 0 && !acceptable) {
-                    const visionList = sampleSlides(slideList, quick ? 20 : 60)
-                    const visionSlides = await runSlideVision(visionList)
-                    material = combineMaterial(visionSlides, {}, transcriptList)
-                    if (!videoNote) videoNote = '课件截图 OCR 判定不符，已改用视觉模型识别截图'
-                } else {
-                    material = combineMaterial(selected, ocrTexts, transcriptList)
-                }
-            }
+            const usedSlides = videoSlides
+                ? (videoSettings.boardMode === 'force' ? [...pptSlides, ...videoSlides] : videoSlides)
+                : pptSlides
+            material = combineMaterial(usedSlides, {}, await usableTranscript(usedSlides.map(slide => slide.text ?? '')))
             if (!material) throw new Error('这一讲没有可用的课件文字或文字稿素材，无法生成笔记')
             let chunkMs: number | null = null
             let chunkCount = 0
@@ -867,11 +861,6 @@ export default function App({client}: {client: PluginClient}) {
             let mergeStart = 0
             let finalStart = 0
             const tailEstimate = settingsRef.current.lastFinalMs ?? 40000
-            const classification = classifyCourse({
-                title: gDetail?.title ?? gCourse.title,
-                college: gDetail?.department ?? gCourse.department,
-                code: gDetail?.code
-            })
             const markdown = await generateNotes(gLecture.title, material.segments, client.llm, {
                 signal: controller.signal,
                 onProgress: info => {
@@ -895,6 +884,11 @@ export default function App({client}: {client: PluginClient}) {
                         const perMerge = completed > 0 ? (Date.now() - mergeStart) / completed : (chunkMs ?? settingsRef.current.lastChunkMs ?? 15000)
                         uiSetEta(estimateRemaining(perMerge, completed, info.count, tailEstimate))
                         uiReportTask(completed / Math.max(1, info.count) * 100, `第 ${info.index}/${info.count} 段`)
+                    } else if (info.phase === 'enrich') {
+                        uiEnsureTask('final')
+                        uiSetNoteView('preview')
+                        uiSetEta(null)
+                        uiReportTask(5, '补全证明与定义…')
                     } else {
                         if (finalStart === 0) finalStart = Date.now()
                         uiEnsureTask('final')
@@ -904,7 +898,7 @@ export default function App({client}: {client: PluginClient}) {
                     }
                 },
                 onPartial: text => {
-                    if (phase === 'final' && mounted.current && uiAllow()) {
+                    if ((phase === 'final' || phase === 'enrich') && mounted.current && uiAllow()) {
                         partialRef.current = text
                         mark()
                         const finalExpected = Math.max(1000, settingsRef.current.lastFinalMs ?? 40000)
@@ -922,7 +916,7 @@ export default function App({client}: {client: PluginClient}) {
                 onOutline: (index, outline) => {
                     if (mounted.current) uiSetOutlines(prev => [...prev, `第 ${index} 段提纲\n${outline}`])
                 }
-            }, classification, quick)
+            }, classification, quick, settingsRef.current.sections)
             if (partialTimer.current !== null) {
                 window.clearTimeout(partialTimer.current)
                 partialTimer.current = null
@@ -956,7 +950,8 @@ export default function App({client}: {client: PluginClient}) {
                 const visual = videoSlides ? '视频关键帧' : '课件文字'
                 const label = material.source === 'mixed' ? `${visual} + 文字稿` : material.source === 'ppt' ? visual : '文字稿'
                 const strategyNote = classification.college ? `${classification.family}·${classification.college}` : `${classification.family}类`
-                const extra = [skippedSlides > 0 ? `跳过 ${skippedSlides} 页读取失败的课件` : '', videoNote].filter(Boolean).join('；')
+                const transcriptNote = transcriptRepaired ? '文字稿疑有口音或转写质量差，已按课堂内容推断校正' : transcriptRepairFailed ? '文字稿疑有口音或转写质量差，推断失败，已保留原文' : ''
+                const extra = [skippedSlides > 0 ? `跳过 ${skippedSlides} 页读取失败的课件` : '', pptNote, videoNote, transcriptNote].filter(Boolean).join('；')
                 uiSetNoteMessage(`已用${label}生成并保存（分类：${strategyNote}）${extra ? `（${extra}）` : ''}`)
             }
         } catch (error) {
@@ -1070,12 +1065,60 @@ export default function App({client}: {client: PluginClient}) {
         }
     }
 
-    async function copyNote() {
+    const currentClassification = course ? classifyCourse({
+        title: detail?.title ?? course.title,
+        college: detail?.department ?? course.department,
+        code: detail?.code
+    }) : null
+    const sectionFamily: CourseFamily = currentClassification?.family ?? '通用'
+
+    function openSections() {
+        const stored = settingsRef.current.sections
+        const validZh = noteSections(sectionFamily).filter(section => stored?.[sectionFamily]?.includes(section))
+        const validEn = EN_SECTIONS.filter(section => stored?.en?.includes(section))
+        setSectionDraft({
+            zh: validZh.length > 0 ? validZh : noteSections(sectionFamily).filter(section => section !== '时间轴要点'),
+            en: validEn.length > 0 ? validEn : EN_SECTIONS.filter(section => section !== 'Timeline')
+        })
+        setSectionsOpen(true)
+    }
+
+    function toggleSection(group: 'zh' | 'en', section: string) {
+        setSectionDraft(prev => {
+            const list = prev[group]
+            return {...prev, [group]: list.includes(section) ? list.filter(item => item !== section) : [...list, section]}
+        })
+    }
+
+    function resetSections() {
+        setSectionDraft({
+            zh: noteSections(sectionFamily).filter(section => section !== '时间轴要点'),
+            en: EN_SECTIONS.filter(section => section !== 'Timeline')
+        })
+    }
+
+    function saveSections() {
+        const zh = noteSections(sectionFamily).filter(section => sectionDraft.zh.includes(section))
+        const en = EN_SECTIONS.filter(section => sectionDraft.en.includes(section))
+        if (!zh.length || !en.length) return
+        persist({sections: {...(settingsRef.current.sections ?? {}), [sectionFamily]: zh, en}})
+        setSectionsOpen(false)
+    }
+
+    async function downloadNote() {
+        if (!lecture || !draft.trim() || downloadBusy) return
+        setDownloadBusy(true)
         try {
-            await navigator.clipboard.writeText(draft)
-            if (mounted.current) setNoteMessage('已复制到剪贴板')
-        } catch {
-            if (mounted.current) setNoteMessage('复制失败，请手动选中文本框内容复制')
+            const result = await client.transfer.save({
+                requestId: nextSaveRequestId(),
+                suggestedName: markdownFileName(lecture.title),
+                content: {type: 'text/markdown', bytes: new TextEncoder().encode(draft)}
+            })
+            if (mounted.current) setNoteMessage(result.saved ? '已下载' : '已取消下载')
+        } catch (error) {
+            if (mounted.current) setNoteMessage(explainError(error))
+        } finally {
+            if (mounted.current) setDownloadBusy(false)
         }
     }
 
@@ -1115,6 +1158,7 @@ export default function App({client}: {client: PluginClient}) {
     const transcriptVisible = transcript ? (showAllTranscript ? transcript : transcript.slice(0, 200)) : []
     const llmStage = task !== null && (task.key === 'draft' || task.key === 'merge' || task.key === 'final')
     const llmTail = (settings.lastChunkCount ?? 6) * (settings.lastChunkMs ?? 15000) + (settings.lastFinalMs ?? 40000)
+    const mediaCapable = typeof client.media?.open === 'function'
     const totalRemaining = eta === null ? null : (llmStage ? eta : eta + llmTail)
     const runningLectureIds = new Set(queue.filter(entry => entry.status === 'running' && entry.courseId === course?.id).map(entry => entry.lectureId))
     const orderedLectures = detail
@@ -1138,62 +1182,79 @@ export default function App({client}: {client: PluginClient}) {
                 <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
                     <div className="modal" role="dialog" aria-modal="true" aria-label="高级设置" onClick={event => event.stopPropagation()}>
                         <h2>高级设置</h2>
+                        {!mediaCapable && <p className="modal-note">当前宿主未提供媒体访问能力，将只使用课件识别</p>}
                         <label className="setting-row">
-                            <input type="checkbox" checked={videoDraft.enabled}
-                                   disabled={typeof client.media?.open !== 'function'}
-                                   onChange={event => setVideoDraft(prev => ({...prev, enabled: event.target.checked}))}/>
-                            <span>视频抽帧模式（实验）{typeof client.media?.open === 'function' ? '' : ' · 当前宿主未提供媒体访问能力'}</span>
-                        </label>
-                        <label className="setting-row">
-                            <span>识别方式</span>
-                            <select className="wide" value={videoDraft.mode} disabled={!videoDraft.enabled}
-                                    onChange={event => setVideoDraft(prev => ({...prev, mode: event.target.value as VideoSettings['mode']}))}>
-                                <option value="auto">自动（OCR 优先，差帧才视觉）</option>
-                                <option value="ocr">仅 OCR</option>
-                                <option value="vision">视觉模型</option>
-                            </select>
-                        </label>
-                        <label className="setting-row">
-                            <span>视觉范围</span>
-                            <select className="wide" value={videoDraft.scope} disabled={!videoDraft.enabled || videoDraft.mode === 'ocr'}
-                                    onChange={event => setVideoDraft(prev => ({...prev, scope: event.target.value as VideoSettings['scope']}))}>
-                                <option value="board">黑板自动框选（视觉定界，失败回退上 70%）</option>
-                                <option value="full">整帧</option>
+                            <span>板书识别设置</span>
+                            <select className="wide" value={mediaCapable ? videoDraft.boardMode : 'auto'} disabled={!mediaCapable}
+                                    onChange={event => setVideoDraft(prev => ({...prev, boardMode: event.target.value as VideoSettings['boardMode']}))}>
+                                <option value="auto">自动（PPT 相关度低或大量重复时才抽帧读取板书）</option>
+                                <option value="force">强制识别板书（同时识别 PPT 与课程板书）</option>
                             </select>
                         </label>
                         <label className="setting-row">
                             <span>相关度阈值</span>
-                            <input type="number" min={0} max={1} step={0.01} value={videoDraft.relevance} disabled={!videoDraft.enabled || videoDraft.mode !== 'auto'}
+                            <input type="number" min={0} max={1} step={0.01} value={videoDraft.relevance}
                                    onChange={event => setVideoDraft(prev => ({...prev, relevance: Number(event.target.value)}))}/>
-                            <span className="hint">课件 OCR 与文字稿的术语重合率低于此值即判不符，自动改走视觉</span>
                         </label>
+                        <p className="modal-note">课件与文字稿的术语重合率低于此值即判 PPT 相关度低：课件 OCR 差时改用视觉模型识别截图，自动模式下相关度低或大量重复时抽帧识别板书</p>
                         <label className="setting-row">
                             <span>采样间隔（秒）</span>
-                            <select value={videoDraft.intervalSec} disabled={!videoDraft.enabled}
+                            <select value={videoDraft.intervalSec} disabled={!mediaCapable}
                                     onChange={event => setVideoDraft(prev => ({...prev, intervalSec: Number(event.target.value)}))}>
                                 {[10, 20, 30, 60].map(value => <option key={value} value={value}>{value}</option>)}
                             </select>
                         </label>
                         <label className="setting-row">
                             <span>帧宽</span>
-                            <select value={videoDraft.width} disabled={!videoDraft.enabled}
+                            <select value={videoDraft.width} disabled={!mediaCapable}
                                     onChange={event => setVideoDraft(prev => ({...prev, width: Number(event.target.value)}))}>
                                 {[1280, 960, 640].map(value => <option key={value} value={value}>{value}</option>)}
                             </select>
                         </label>
                         <label className="setting-row">
                             <span>最大帧数</span>
-                            <input type="number" min={10} max={400} value={videoDraft.maxFrames} disabled={!videoDraft.enabled}
+                            <input type="number" min={10} max={400} value={videoDraft.maxFrames} disabled={!mediaCapable}
                                    onChange={event => setVideoDraft(prev => ({...prev, maxFrames: Number(event.target.value)}))}/>
                         </label>
-                        <p className="hint">开启后用视频关键帧替代平台课件截图 OCR；失败会自动回退课件截图。</p>
+                        <p className="modal-note">板书直接用视觉模型识别视频帧，自动框选黑板区域（失败取整帧）；视频抽帧失败会回退课件截图。</p>
                         <div className="modal-actions">
                             <button className="primary" onClick={() => {
-                                persist({video: normalizeVideoSettings(videoDraft)})
+                                persist({video: normalizeVideoSettings(mediaCapable ? videoDraft : {...videoDraft, boardMode: 'auto'})})
                                 setSettingsOpen(false)
                             }}>保存</button>
                             <button onClick={() => setVideoDraft(VIDEO_DEFAULTS)}>恢复默认</button>
                             <button onClick={() => setSettingsOpen(false)}>取消</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {sectionsOpen && (
+                <div className="modal-backdrop" onClick={() => setSectionsOpen(false)}>
+                    <div className="modal" role="dialog" aria-modal="true" aria-label="笔记板块" onClick={event => event.stopPropagation()}>
+                        <h2>笔记板块</h2>
+                        <p className="modal-note">中文学科板块（{sectionFamily}类）</p>
+                        {noteSections(sectionFamily).map(section => (
+                            <label key={`zh-${section}`} className="setting-row">
+                                <span>{section}</span>
+                                <input type="checkbox" checked={sectionDraft.zh.includes(section)}
+                                       disabled={sectionDraft.zh.includes(section) && sectionDraft.zh.length === 1}
+                                       onChange={() => toggleSection('zh', section)}/>
+                            </label>
+                        ))}
+                        <p className="modal-note">英文模板板块（English）</p>
+                        {EN_SECTIONS.map(section => (
+                            <label key={`en-${section}`} className="setting-row">
+                                <span>{section}</span>
+                                <input type="checkbox" checked={sectionDraft.en.includes(section)}
+                                       disabled={sectionDraft.en.includes(section) && sectionDraft.en.length === 1}
+                                       onChange={() => toggleSection('en', section)}/>
+                            </label>
+                        ))}
+                        <div className="modal-actions">
+                            <button onClick={() => setSectionsOpen(false)}>取消</button>
+                            <button onClick={resetSections}>恢复默认</button>
+                            <button className="primary" onClick={saveSections}>保存</button>
                         </div>
                     </div>
                 </div>
@@ -1352,7 +1413,8 @@ export default function App({client}: {client: PluginClient}) {
                                             {viewingRunning && <button onClick={cancelCurrent}>取消生成</button>}
                                             {viewingTask?.status === 'queued' && <button onClick={cancelQueued}>取消排队</button>}
                                             <button disabled={!draft.trim() || viewingRunning} onClick={() => void saveCurrentNote()}>保存</button>
-                                            <button disabled={!draft.trim()} onClick={() => void copyNote()}>复制 Markdown</button>
+                                            <button disabled={!draft.trim() || downloadBusy} onClick={() => void downloadNote()}>下载 Markdown</button>
+                                            <button disabled={!currentClassification} onClick={openSections}>板块</button>
                                             <span className="view-toggle">
                                                 <button className={noteView === 'preview' ? 'tag active' : 'tag'} onClick={() => setNoteView('preview')}>预览</button>
                                                 <button className={noteView === 'edit' ? 'tag active' : 'tag'} onClick={() => setNoteView('edit')}>编辑</button>
@@ -1389,7 +1451,7 @@ export default function App({client}: {client: PluginClient}) {
                                         {noteView === 'preview' ? (
                                             <div className="markdown-preview">
                                                 {draft.trim()
-                                                    ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, {throwOnError: false}]]}>{draft}</Markdown>
+                                                    ? <Markdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, {throwOnError: false, errorColor: 'var(--color-text-muted)'}]]}>{normalizeNoteMarkdown(draft)}</Markdown>
                                                     : <p className="hint">还没有笔记。点击「生成课堂笔记」后，这里会实时显示排版好的 Markdown。</p>}
                                             </div>
                                         ) : (
