@@ -11,7 +11,8 @@ const pkg = JSON.parse(await readFile(join(rootDir, 'package.json'), 'utf8'))
 const manifest = JSON.parse(await readFile(join(rootDir, 'plugin.json'), 'utf8'))
 
 // 1. 版本与清单
-ok(manifest.apiVersion === 1, 'apiVersion === 1')
+ok(manifest.apiVersion === 2, 'apiVersion === 2')
+ok(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(manifest.version), '版本符合 SemVer: ' + manifest.version)
 ok(pkg.version === manifest.version, 'package.json 与 plugin.json 版本一致 (' + manifest.version + ')')
 ok(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(manifest.id) && manifest.id.length <= 64, 'plugin id 符合宿主 isPluginId 规则: ' + manifest.id)
 ok(typeof manifest.name === 'string' && manifest.name.trim().length > 0 && manifest.name.length <= 80, 'name ≤ 80 字')
@@ -23,11 +24,9 @@ for (const page of manifest.pages ?? []) {
     ok(typeof page.entry === 'string' && page.entry.endsWith('.html'), '页面入口是 HTML: ' + page.entry)
     ok(typeof page.icon === 'string' && page.icon.length > 0, '页面图标已声明: ' + page.icon)
 }
-const validPermissions = ['llmGenerate', 'widgets', 'accounts', 'appInfo', 'calendar', 'campusCard', 'chat', 'dailyReport', 'generalSettings', 'library', 'llm', 'mail', 'memory', 'messagePreferences', 'notices', 'notificationSettings', 'plugins', 'research', 'sources', 'tasks', 'timetable', 'todos', 'weather']
-ok((manifest.permissions ?? []).every(item => validPermissions.includes(item)), 'permissions 均为宿主允许值: ' + JSON.stringify(manifest.permissions))
-const validAccess = ['net', 'browser', 'capture', 'service-read', 'service-write', 'file-upload', 'file-download', 'resource-open', 'fudan-uis', 'campus-forum']
-ok((manifest.accessPermissions ?? []).every(item => validAccess.includes(item)), 'accessPermissions 均为宿主允许值: ' + JSON.stringify(manifest.accessPermissions))
-ok((manifest.hostPermissions ?? []).every(item => /^https:\/\/[a-z0-9.-]+(\:\d+)?$/.test(item) || item === 'https://*.fudan.edu.cn' || item === 'https://*.fduhole.com'), 'hostPermissions 均为 https 源: ' + JSON.stringify(manifest.hostPermissions))
+const legacyFields = ['permissions', 'hostPermissions', 'accessPermissions', 'operations'].filter(field => field in manifest)
+ok(legacyFields.length === 0, '不含 API 2 已移除字段: ' + (legacyFields.join(', ') || '无'))
+if (manifest.main !== undefined) ok(typeof manifest.main === 'string' && /\.(?:[cm]?js)$/.test(manifest.main), '后台入口为包内 JavaScript: ' + manifest.main)
 
 // 2. 仓库文件
 const license = await readFile(join(rootDir, 'LICENSE'), 'utf8').catch(() => '')

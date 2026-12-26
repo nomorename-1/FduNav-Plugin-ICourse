@@ -12,7 +12,7 @@
 | 版本一致 | 更新安装时要求 release tag 版本 = zip 内 `plugin.json` 的 `version` |
 | 包结构 | `package.zip` 根 = `plugin.json` + `index.html` + 资源（不能多一层 `dist/`）；≤ 10000 个文件 |
 | 从文件夹安装上限 | 64 MiB（dist 体积） |
-| 插件清单字段 | `apiVersion: 1`、`id`、`name`、`version`、`description`、`permissions`、`hostPermissions`、`accessPermissions`、`pages`（id/title/entry/icon） |
+| 插件清单字段 | API v2：`apiVersion: 2`、`id`、`name`、`version`（SemVer）、`description`、`pages`（id/title/entry/icon）；可选 `main`（后台入口 `.js`/`.mjs`/`.cjs`）与 `dependencies`；不再使用 `permissions`、`hostPermissions`、`accessPermissions`、`operations` |
 
 ## 二、仓库发布前自检（本仓库）
 

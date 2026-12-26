@@ -1,4 +1,4 @@
-import type {PluginClient} from '@fdunav/sdk'
+import type {HostClient} from './host'
 
 export type BoardMode = 'auto' | 'force'
 
@@ -89,39 +89,39 @@ export function videoKey(courseId: string, lectureId: string): string {
     return `${VIDEO_PREFIX}${courseId}:${lectureId}`
 }
 
-export async function loadSettings(client: PluginClient): Promise<Settings> {
+export async function loadSettings(client: HostClient): Promise<Settings> {
     return (await client.storage.get<Settings>(SETTINGS_KEY)) ?? {}
 }
 
-export async function saveSettings(client: PluginClient, settings: Settings): Promise<void> {
+export async function saveSettings(client: HostClient, settings: Settings): Promise<void> {
     await client.storage.set(SETTINGS_KEY, settings)
 }
 
-export async function loadNote(client: PluginClient, courseId: string, lectureId: string, quick = false): Promise<StoredNote | null> {
+export async function loadNote(client: HostClient, courseId: string, lectureId: string, quick = false): Promise<StoredNote | null> {
     return client.storage.get<StoredNote>(noteKey(courseId, lectureId, quick))
 }
 
-export async function saveNote(client: PluginClient, courseId: string, lectureId: string, note: StoredNote, quick = false): Promise<void> {
+export async function saveNote(client: HostClient, courseId: string, lectureId: string, note: StoredNote, quick = false): Promise<void> {
     await client.storage.set(noteKey(courseId, lectureId, quick), note)
 }
 
-export async function deleteNote(client: PluginClient, courseId: string, lectureId: string, quick = false): Promise<void> {
+export async function deleteNote(client: HostClient, courseId: string, lectureId: string, quick = false): Promise<void> {
     await client.storage.delete(noteKey(courseId, lectureId, quick))
 }
 
-export async function loadOcr(client: PluginClient, courseId: string, lectureId: string): Promise<Record<string, string> | null> {
+export async function loadOcr(client: HostClient, courseId: string, lectureId: string): Promise<Record<string, string> | null> {
     const stored = await client.storage.get<StoredOcr>(ocrKey(courseId, lectureId))
     if (!stored || stored.version !== OCR_VERSION || !stored.texts || typeof stored.texts !== 'object') return null
     return stored.texts
 }
 
-export async function loadVideoOcr(client: PluginClient, courseId: string, lectureId: string, url: string, mode: string): Promise<Record<string, string> | null> {
+export async function loadVideoOcr(client: HostClient, courseId: string, lectureId: string, url: string, mode: string): Promise<Record<string, string> | null> {
     const stored = await client.storage.get<StoredVideoOcr>(videoKey(courseId, lectureId))
     if (!stored || stored.version !== OCR_VERSION || stored.url !== url || stored.mode !== mode || !stored.texts || typeof stored.texts !== 'object') return null
     return stored.texts
 }
 
-export async function saveVideoOcr(client: PluginClient, courseId: string, lectureId: string, url: string, mode: string, texts: Record<string, string>): Promise<void> {
+export async function saveVideoOcr(client: HostClient, courseId: string, lectureId: string, url: string, mode: string, texts: Record<string, string>): Promise<void> {
     const key = videoKey(courseId, lectureId)
     await client.storage.set(key, {version: OCR_VERSION, url, mode, texts} satisfies StoredVideoOcr)
     const index = (await client.storage.get<string[]>(VIDEO_INDEX_KEY)) ?? []
@@ -130,7 +130,7 @@ export async function saveVideoOcr(client: PluginClient, courseId: string, lectu
     await client.storage.set(VIDEO_INDEX_KEY, next.slice(0, VIDEO_CACHE_LIMIT))
 }
 
-export async function saveOcr(client: PluginClient, courseId: string, lectureId: string, texts: Record<string, string>): Promise<void> {
+export async function saveOcr(client: HostClient, courseId: string, lectureId: string, texts: Record<string, string>): Promise<void> {
     const key = ocrKey(courseId, lectureId)
     await client.storage.set(key, {version: OCR_VERSION, texts})
     const index = (await client.storage.get<string[]>(OCR_INDEX_KEY)) ?? []

@@ -1,4 +1,4 @@
-import type {PluginClient} from '@fdunav/sdk'
+import type {HostClient} from '../host'
 import {parseCourseDetail, parseCourseList, parseMyCourses, parsePptIndex, parseSubInfo, parseTranscript} from './parse'
 import type {CourseDetail, CourseListPage, PptSlide, SubInfo, TranscriptSegment} from './types'
 
@@ -58,13 +58,13 @@ export function courseDetailUrl(courseId: string): string {
     return `${ICOURSE_ORIGIN}/coursedetail?course_id=${encodeURIComponent(courseId)}&tenant_code=${TENANT}`
 }
 
-export function createIcourseApi(client: PluginClient): IcourseApi {
+export function createIcourseApi(client: HostClient): IcourseApi {
     async function fetchText(path: string, params: Record<string, string | number | undefined>) {
         const url = new URL(path, ICOURSE_ORIGIN)
         for (const [key, value] of Object.entries(params)) {
             if (value !== undefined) url.searchParams.set(key, String(value))
         }
-        const response = await client.net.fetch({url: url.href, method: 'GET', auth: 'fudan-uis', responseType: 'text', timeoutMs: 20000})
+        const response = await client.sessions.fetch({url: url.href, method: 'GET', auth: 'fudan-uis', responseType: 'text', timeoutMs: 20000})
         return {url: url.href, status: response.status, ok: response.ok, text: typeof response.body === 'string' ? response.body : ''}
     }
 
@@ -118,7 +118,7 @@ export function createIcourseApi(client: PluginClient): IcourseApi {
             let lastError: unknown = null
             for (let attempt = 0; attempt < 3; attempt++) {
                 try {
-                    const response = await client.net.fetch({
+                    const response = await client.sessions.fetch({
                         url: imageUrl, method: 'GET', auth: 'fudan-uis', responseType: 'dataUrl', timeoutMs: 60000
                     })
                     if (!response.ok || typeof response.body !== 'string' || !response.body.startsWith('data:image/')) {

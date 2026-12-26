@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
-import type {PluginClient} from '@fdunav/sdk'
+import type {HostClient} from './host'
 import {createIcourseApi, explainError, findTerms, ICOURSE_ORIGIN, livingroomUrl, type TermInfo} from './api/icourse'
 import type {CourseDetail, IcourseCourse, IcourseLecture, PptSlide, SubInfo, TranscriptSegment} from './api/types'
 import {runProbe, type ProbeStep} from './api/probe'
@@ -73,12 +73,6 @@ interface TaskState {
 const MAX_SLIDE_IMAGES = 60
 const MAX_OCR_SLIDES = 200
 
-let saveCounter = 0
-
-function nextSaveRequestId(): string {
-    return `icn-save-${Date.now().toString(36)}-${(++saveCounter).toString(36)}`
-}
-
 export function markdownFileName(title: string): string {
     let name = title
         .replace(/[<>:"\\/|?*\p{Cc}\p{Cf}]/gu, ' ')
@@ -99,7 +93,7 @@ function sampleSlides(slides: PptSlide[], limit: number): PptSlide[] {
     return out
 }
 
-export default function App({client}: {client: PluginClient}) {
+export default function App({client}: {client: HostClient}) {
     const api = useMemo(() => createIcourseApi(client), [client])
     const [mode, setMode] = useState<'mine' | 'search'>('mine')
     const [settings, setSettings] = useState<Settings>({})
@@ -497,7 +491,7 @@ export default function App({client}: {client: PluginClient}) {
         uiSetOutlines([])
         const videoSettings = normalizeVideoSettings(settingsRef.current.video)
         const quick = settingsRef.current.quick === true
-        const videoCapable = typeof client.media?.open === 'function'
+        const videoCapable = typeof client.sessions.media === 'function'
         queueRef.current = [
             {key: 'prepare', title: '读取素材', weight: 1},
             ...(videoCapable ? [{key: 'capture', title: '取关键帧', weight: 8}] : []),
@@ -555,7 +549,7 @@ export default function App({client}: {client: PluginClient}) {
                 if (!transcriptSegments.length) return transcriptSegments
                 uiReportTask(0, '检查文字稿转写质量…')
                 const visual = visualTexts.filter(text => text.trim())
-                const result = await repairTranscriptIfAbnormal(client.llm, transcriptSegments, visual, gLecture.title, classification, controller.signal)
+                const result = await repairTranscriptIfAbnormal(client.model, transcriptSegments, visual, gLecture.title, classification, controller.signal)
                 if (result.repaired) transcriptRepaired = true
                 if (result.failed) transcriptRepairFailed = true
                 return result.segments
@@ -564,7 +558,7 @@ export default function App({client}: {client: PluginClient}) {
                 const ocrSample = texts.filter(Boolean).slice(0, 6).map(text => text.slice(0, 600)).join('\n---\n')
                 const requestId = `icr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
                 try {
-                    const answer = await client.llm.complete({
+                    const answer = await client.model.complete({
                         requestId,
                         messages: [
                             {role: 'system', content: '你是教学资料审核助手，只回答「是」或「否」。'},
@@ -782,7 +776,7 @@ export default function App({client}: {client: PluginClient}) {
                         videoNote = ''
                     } else {
                         if (mounted.current) uiReportTask(2, '打开视频…')
-                        const opened = await client.media.open({url: videoUrl, auth: 'fudan-uis'})
+                        const opened = await client.sessions.media({url: videoUrl, auth: 'fudan-uis'})
                         if (mounted.current) uiReportTask(5)
                         const captureStart = Date.now()
                         const frames = await captureKeyframes(opened.src, {
@@ -860,7 +854,7 @@ export default function App({client}: {client: PluginClient}) {
             let mergeStart = 0
             let finalStart = 0
             const tailEstimate = settingsRef.current.lastFinalMs ?? 40000
-            const markdown = await generateNotes(gLecture.title, material.segments, client.llm, {
+            const markdown = await generateNotes(gLecture.title, material.segments, client.model, {
                 signal: controller.signal,
                 onProgress: info => {
                     phase = info.phase
@@ -1108,12 +1102,8 @@ export default function App({client}: {client: PluginClient}) {
         if (!lecture || !draft.trim() || downloadBusy) return
         setDownloadBusy(true)
         try {
-            const result = await client.transfer.save({
-                requestId: nextSaveRequestId(),
-                suggestedName: markdownFileName(lecture.title),
-                content: {type: 'text/markdown', bytes: new TextEncoder().encode(draft)}
-            })
-            if (mounted.current) setNoteMessage(result.saved ? '已下载' : '已取消下载')
+            const saved = await client.window.saveFile(markdownFileName(lecture.title), new TextEncoder().encode(draft))
+            if (mounted.current) setNoteMessage(saved ? '已下载' : '已取消下载')
         } catch (error) {
             if (mounted.current) setNoteMessage(explainError(error))
         } finally {
@@ -1125,7 +1115,7 @@ export default function App({client}: {client: PluginClient}) {
         if (!course || !lecture) return
         setOpenError('')
         try {
-            await client.browser.open({
+            await client.sessions.open({
                 url: livingroomUrl(course.id, lecture.id),
                 title: `${lecture.title} · iCourse`.slice(0, 80),
                 allowedOrigins: [ICOURSE_ORIGIN],
@@ -1157,7 +1147,7 @@ export default function App({client}: {client: PluginClient}) {
     const transcriptVisible = transcript ? (showAllTranscript ? transcript : transcript.slice(0, 200)) : []
     const llmStage = task !== null && (task.key === 'draft' || task.key === 'merge' || task.key === 'final')
     const llmTail = (settings.lastChunkCount ?? 6) * (settings.lastChunkMs ?? 15000) + (settings.lastFinalMs ?? 40000)
-    const mediaCapable = typeof client.media?.open === 'function'
+    const mediaCapable = typeof client.sessions.media === 'function'
     const totalRemaining = eta === null ? null : (llmStage ? eta : eta + llmTail)
     const runningLectureIds = new Set(queue.filter(entry => entry.status === 'running' && entry.courseId === course?.id).map(entry => entry.lectureId))
     const orderedLectures = detail
@@ -1496,7 +1486,7 @@ export default function App({client}: {client: PluginClient}) {
     )
 }
 
-function ProbePanel({client}: {client: PluginClient}) {
+function ProbePanel({client}: {client: HostClient}) {
     const [steps, setSteps] = useState<ProbeStep[]>([])
     const [busy, setBusy] = useState(false)
     async function run() {
@@ -1510,7 +1500,7 @@ function ProbePanel({client}: {client: PluginClient}) {
     }
     return (
         <div className="probe">
-            <p className="probe-intro">在已连校园网、已登录 FduNav 账号时运行：确认插件沙箱能否访问 iCourse 接口（阶段 0 探针）。</p>
+            <p className="probe-intro">在已连校园网、已登录 FduNav 账号时运行：检查宿主账号、iCourse 接口、课程列表与宿主模型是否可用。</p>
             <button className="primary" disabled={busy} onClick={() => void run()}>{busy ? '检测中…' : '运行诊断'}</button>
             <ul className="probe-steps">
                 {steps.map((step, index) => (

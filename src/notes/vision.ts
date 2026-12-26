@@ -1,4 +1,5 @@
-import type {PluginClient, PluginLlmMessage} from '@fdunav/sdk'
+import type {PluginLlmMessage} from '@fdunav/sdk'
+import type {HostClient} from '../host'
 import type {BoardRegion} from './video'
 
 let counter = 0
@@ -22,14 +23,14 @@ export function nextVisionRequestId(): string {
     return `icv-${Date.now().toString(36)}-${(++counter).toString(36)}`
 }
 
-export async function readFrameWithVision(client: PluginClient, imageDataUrl: string, context: string, signal?: AbortSignal): Promise<string> {
+export async function readFrameWithVision(client: HostClient, imageDataUrl: string, context: string, signal?: AbortSignal): Promise<string> {
     const requestId = nextVisionRequestId()
     const onAbort = () => {
-        void client.llm.cancel(requestId).catch(() => undefined)
+        void client.model.cancel(requestId).catch(() => undefined)
     }
     signal?.addEventListener('abort', onAbort, {once: true})
     try {
-        const result = await client.llm.complete({requestId, messages: buildVisionMessages(imageDataUrl, context)})
+        const result = await client.model.complete({requestId, messages: buildVisionMessages(imageDataUrl, context)})
         return (result ?? '').trim()
     } finally {
         signal?.removeEventListener('abort', onAbort)
@@ -69,14 +70,14 @@ export function parseBoardRegion(text: string): BoardRegion | null {
     return {x: left, y: top, width, height}
 }
 
-export async function detectBoardRegion(client: PluginClient, frameDataUrl: string, signal?: AbortSignal): Promise<BoardRegion | null> {
+export async function detectBoardRegion(client: HostClient, frameDataUrl: string, signal?: AbortSignal): Promise<BoardRegion | null> {
     const requestId = nextVisionRequestId()
     const onAbort = () => {
-        void client.llm.cancel(requestId).catch(() => undefined)
+        void client.model.cancel(requestId).catch(() => undefined)
     }
     signal?.addEventListener('abort', onAbort, {once: true})
     try {
-        const text = await client.llm.complete({
+        const text = await client.model.complete({
             requestId,
             messages: [
                 {role: 'system', content: REGION_SYSTEM},
